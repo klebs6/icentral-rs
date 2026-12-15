@@ -1,7 +1,7 @@
 // ---------------- [ File: icentral-alg/src/icentral_iter.rs ]
 crate::ix!();
 
-use crate::icentral_alg::validate_node;
+use crate::icentral_alg::{validate_edit, validate_node};
 
 pub fn icentral_iter_insertion(
     _subgraph_len: usize,
@@ -14,21 +14,15 @@ pub fn icentral_iter_insertion(
     _use_d_1: bool,
     _op: Operation,
 ) -> Result<(), BetweennessCentralityError> {
-    bbfs(None, workspace, component, source)?;
-    rbfs(
+    icentral_iter(
         delta_bc_of_vertices,
         component,
         source,
+        edge,
         workspace,
-        Some(RbfsOperation::Subtraction),
-    )?;
-    partial_bbfs_addition(workspace, component, source, edge)?;
-    rbfs(
-        delta_bc_of_vertices,
-        component,
-        source,
-        workspace,
-        Some(RbfsOperation::Addition),
+        None,
+        None,
+        Some(Operation::Insertion),
     )
 }
 
@@ -39,21 +33,15 @@ pub fn icentral_iter_deletion(
     edge: Edge,
     workspace: &mut ICentralWorkspace,
 ) -> Result<(), BetweennessCentralityError> {
-    bbfs(None, workspace, component, source)?;
-    rbfs(
+    icentral_iter(
         delta_bc_of_vertices,
         component,
         source,
+        edge,
         workspace,
-        Some(RbfsOperation::Subtraction),
-    )?;
-    partial_bbfs_deletion_from_snapshot(workspace, component, source, &edge)?;
-    rbfs(
-        delta_bc_of_vertices,
-        component,
-        source,
-        workspace,
-        Some(RbfsOperation::Addition),
+        None,
+        None,
+        Some(Operation::Deletion),
     )
 }
 
@@ -65,35 +53,50 @@ pub fn icentral_iter(
     edge: Edge,
     workspace: &mut ICentralWorkspace,
     dd: Option<f64>,
-    use_d_1: Option<bool>,
+    _use_d_1: Option<bool>,
     op: Option<Operation>,
 ) -> Result<(), BetweennessCentralityError> {
     validate_node(component, source)?;
-    validate_node(component, edge.src)?;
-    validate_node(component, edge.dst)?;
-
-    let dd = dd.unwrap_or(-1.0);
-    let edge = if dd > 0.0 { edge.reversed() } else { edge };
-    let use_d_1 = use_d_1.unwrap_or(true);
     let op = op.unwrap_or_default();
+    validate_edit(component, edge, op)?;
+    let edge = if dd.unwrap_or(-1.0) > 0.0 {
+        edge.reversed()
+    } else {
+        edge
+    };
+    score_validated_source(delta_bc_of_vertices, component, source, edge, workspace, op)
+}
 
-    let len = component.num_nodes();
-    workspace.init_all(len);
-
+/// The caller has validated the source and the edit on this component.
+/// Batched updates share that validation across all affected sources.
+pub(crate) fn score_validated_source(
+    scores: &mut BetweennessScores,
+    component: &Component,
+    source: NodeId,
+    edge: Edge,
+    workspace: &mut ICentralWorkspace,
+    op: Operation,
+) -> Result<(), BetweennessCentralityError> {
+    workspace.init_all(component.num_nodes());
+    bbfs(None, workspace, component, source)?;
+    rbfs(
+        scores,
+        component,
+        source,
+        workspace,
+        Some(RbfsOperation::Subtraction),
+    )?;
     match op {
-        Operation::Insertion => icentral_iter_insertion(
-            len,
-            delta_bc_of_vertices,
-            component,
-            source,
-            edge,
-            workspace,
-            dd.abs(),
-            use_d_1,
-            op,
-        ),
+        Operation::Insertion => partial_bbfs_addition(workspace, component, source, edge)?,
         Operation::Deletion => {
-            icentral_iter_deletion(delta_bc_of_vertices, component, source, edge, workspace)
+            partial_bbfs_deletion_from_snapshot(workspace, component, source, &edge)?
         }
     }
+    rbfs(
+        scores,
+        component,
+        source,
+        workspace,
+        Some(RbfsOperation::Addition),
+    )
 }

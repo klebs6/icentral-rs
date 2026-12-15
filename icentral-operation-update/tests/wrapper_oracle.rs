@@ -47,3 +47,46 @@ fn invalid_edits_leave_scores_and_topology_intact() {
         assert_eq!(scores.score_for_node(one), 1.0);
     }
 }
+
+#[test]
+fn a_missing_score_outside_the_edited_block_is_rejected_in_both_modes() {
+    use icentral_component::CompType;
+    use icentral_edge::Edge;
+    use icentral_edges::{GetEdges, InsertEdge};
+    use icentral_errors::BCError;
+    use icentral_graph::Graph;
+    use icentral_graph_hash::GraphHash;
+    use icentral_nodeid::NodeId;
+    use icentral_operation_update::update_bc;
+    use icentral_scores::BetweennessScores;
+    use renew_traits::CreateNamedEmpty;
+
+    let ids = [0, 1, 2, 3].map(NodeId::from);
+    let keys = [0, 1, 2, 4].map(NodeId::from);
+    let edit = Edge::new_with_ids(0, 2);
+    for op in [Operation::Insertion, Operation::Deletion] {
+        let mut graph = Graph::<GraphHash>::empty("triangle with a tail");
+        for v in 0..3 {
+            graph.insert_edge(&Edge::new_with_ids(v, v + 1)).unwrap();
+        }
+        if op.is_deletion() {
+            graph.insert_edge(&edit).unwrap();
+        }
+        let before = ids.map(|id| graph.neighbors(id));
+        let edges = graph.edges().clone();
+        let mut scores = BetweennessScores::new_from_nodeids(keys.to_vec(), "wrong tail ID");
+        for id in keys {
+            scores.set_score_for_node(id, 10.0 + id.val() as f64);
+        }
+        for mode in [CompType::Graph, CompType::BiconnectedComponent] {
+            let result = update_bc(&mut scores, &mut graph, mode, edit, Some(1), Some(op));
+            assert!(matches!(result, Err(BCError::NoKey { key: 3 })));
+            assert_eq!(scores.len(), 4);
+            assert!(!scores.contains_node(ids[3]));
+            assert_eq!(keys.map(|id| scores.score_for_node(id)), [10.0, 11.0, 12.0, 14.0]);
+            assert_eq!(ids.map(|id| graph.neighbors(id)), before);
+            assert_eq!(graph.edges().len(), edges.len());
+            assert!(edges.iter().all(|edge| graph.edges().connects(edge.src, edge.dst)));
+        }
+    }
+}

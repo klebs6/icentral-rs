@@ -8,6 +8,11 @@ where
 {
     let topology = BrandesGraph::new(graph, graph.mapped_nodes())?;
     let mut scores = graph.create_scores_vector();
+    if scores.len() != topology.nodes().len()
+        || topology.nodes().iter().any(|&node| !scores.contains_node(node))
+    {
+        scores = BetweennessScores::new_from_nodeids(topology.nodes().to_vec(), "fast Brandes");
+    }
     for (&node, score) in topology.nodes().iter().zip(topology.scores(1)?) {
         scores.set_score_for_node(node, score);
     }
@@ -38,7 +43,8 @@ mod tests {
 
     impl CreateScoresVector for Path {
         fn create_scores_vector(&self) -> BetweennessScores {
-            BetweennessScores::new_from_nodeids(self.mapped_nodes(), "sparse path")
+            // A generic caller may provide a dense buffer for sparse IDs.
+            BetweennessScores::new(3, "sparse path")
         }
     }
 

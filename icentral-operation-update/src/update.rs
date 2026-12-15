@@ -29,7 +29,15 @@ fn check_update_input<GH>(
             msg: format!("cannot delete absent edge {edge:?}"),
         }),
         _ => Ok(()),
+    }?;
+    // An edit inside one block will never project scores for its tail.
+    // Equal lengths and membership of every graph ID establish key equality.
+    for node in graph.nodeid_range() {
+        if !scores.contains_node(node) {
+            return Err(BetweennessCentralityError::no_key(node.val()));
+        }
     }
+    Ok(())
 }
 
 fn project_scores(
@@ -59,6 +67,16 @@ pub fn update_bc_for_graph<GH>(
     op: Operation,
 ) -> Result<(), BetweennessCentralityError> {
     check_update_input(scores, graph, edge, op)?;
+    score_graph_edit(scores, graph, edge, num_threads, op)
+}
+
+fn score_graph_edit<GH>(
+    scores: &mut BetweennessScores,
+    graph: &Graph<GH>,
+    edge: Edge,
+    num_threads: usize,
+    op: Operation,
+) -> Result<(), BetweennessCentralityError> {
     let component = Component::new_from_graph_ref(graph, "graph score update");
     let mut local_delta = BetweennessScores::new(component.num_nodes(), "graph score delta");
     let edge = Edge::new(
@@ -108,7 +126,7 @@ where
 
     // A bridge edit changes paths beyond the two-vertex block on both sides.
     if component.num_nodes() == 2 {
-        return update_bc_for_graph(scores, graph, CompType::Graph, edge, num_threads, op);
+        return score_graph_edit(scores, graph, edge, num_threads, op);
     }
 
     let mut local_delta = BetweennessScores::new(component.num_nodes(), "biconnected score delta");

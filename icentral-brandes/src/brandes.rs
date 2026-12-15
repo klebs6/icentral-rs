@@ -62,11 +62,52 @@ pub fn brandes_block(
     Ok(())
 }
 
+// The legacy workspaces index by NodeId. For sparse result keys, build one
+// compact snapshot per call and add only the requested source contributions.
+// The caller applies the undirected factor only for a complete traversal.
+fn add_sparse_sources<G: NumNodes + GetNeighborsForNode>(
+    graph: &G,
+    sources: &[NodeId],
+    scores: &mut BetweennessScores,
+) -> Result<bool, BetweennessCentralityError> {
+    let n = graph.num_nodes();
+    if scores.len() != n {
+        return Err(BCError::DataMismatch {
+            msg: format!("expected {n} score keys, got {}", scores.len()),
+        });
+    }
+    for &source in sources {
+        if !scores.contains_node(source) {
+            return Err(BCError::no_key(source.val()));
+        }
+    }
+    if sources.is_empty() || (0..n).all(|i| scores.contains_node(NodeId::from(i))) {
+        return Ok(false);
+    }
+    let snapshot = BrandesGraph::new(graph, scores.nodeid_range())?;
+    for &source in sources {
+        snapshot.add_source(source, scores)?;
+    }
+    Ok(true)
+}
+
 pub fn brandes_betweenness_centrality_iteration<G: NumNodes + GetNeighborsForNode>(
     graph:  &G, 
     id:     NodeId, 
     scores: &mut BetweennessScores) 
 -> Result<(),BetweennessCentralityError> 
+{
+    if add_sparse_sources(graph, &[id], scores)? {
+        return Ok(());
+    }
+    dense_iteration(graph, id, scores)
+}
+
+fn dense_iteration<G: NumNodes + GetNeighborsForNode>(
+    graph:  &G,
+    id:     NodeId,
+    scores: &mut BetweennessScores)
+-> Result<(),BetweennessCentralityError>
 {
     debug!("initiating brandes_betweenness_centrality_iteration from nodeid: {}", id);
 
@@ -90,9 +131,11 @@ pub fn brandes_betweenness_centrality<G: GetNeighborsForNode + NumNodes + Create
 
     let mut scores = graph.create_scores_vector();
 
-    for nodeid in NodeIdRange::new(0,graph.num_nodes()) {
-
-        brandes_betweenness_centrality_iteration(graph, nodeid, &mut scores)?;
+    let nodes = scores.nodeid_range();
+    if !add_sparse_sources(graph, &nodes, &mut scores)? {
+        for node in nodes {
+            dense_iteration(graph, node, &mut scores)?;
+        }
     }
 
     scores.halve();
@@ -109,21 +152,11 @@ pub fn brandes_bc<G: NumNodes + GetNeighborsForNode + CreateScoresVector + GetLi
 
     let mut scores = graph.create_scores_vector();
 
-    let nodes   = graph.limited_nodeid_range(max_iter);
-
-    let n_nodes = nodes.len();
-
-    for node in nodes {
-
-        if node.val() % 100 == 0 {
-            debug!("running brandes_iter_with_graph for iter {} / {}", node, n_nodes);
+    let nodes = graph.limited_nodeid_range(max_iter);
+    if !add_sparse_sources(graph, &nodes, &mut scores)? {
+        for node in nodes {
+            dense_graph_iteration(graph, node, &mut scores)?;
         }
-
-        brandes_iter_with_graph(
-            graph, 
-            node, 
-            &mut scores
-        )?;
     }
 
     if max_iter.is_none() {
@@ -144,6 +177,18 @@ pub fn brandes_iter_with_graph<G: NumNodes + GetNeighborsForNode>(
     scores: &mut BetweennessScores) 
 -> Result<(), BetweennessCentralityError> 
 {
+    if add_sparse_sources(graph, &[source], scores)? {
+        return Ok(());
+    }
+    dense_graph_iteration(graph, source, scores)
+}
+
+fn dense_graph_iteration<G: NumNodes + GetNeighborsForNode>(
+    graph:  &mut G,
+    source: NodeId,
+    scores: &mut BetweennessScores)
+-> Result<(), BetweennessCentralityError>
+{
     debug!("initiating Brandes iteration from source: {}", source);
 
     let num_nodes = graph.num_nodes();
@@ -161,7 +206,7 @@ pub fn brandes_iter_with_graph<G: NumNodes + GetNeighborsForNode>(
     Ok(())
 }
 
-pub fn brandes_bc_hash_out<G: NumNodes + GetNeighborsForNode + NumNodes + MappedNodes + GetLimitedNodeIdRange>(
+pub fn brandes_bc_hash_out<G: NumNodes + GetNeighborsForNode + MappedNodes + GetLimitedNodeIdRange>(
     graph:    &G,
     max_iter: Option<usize>) 
 -> Result<BetweennessScores,BetweennessCentralityError> 
@@ -170,13 +215,11 @@ pub fn brandes_bc_hash_out<G: NumNodes + GetNeighborsForNode + NumNodes + Mapped
 
     let mut scores = BetweennessScores::new_from_graph_ref(graph, "brandes_bc_hash_out::scores");
 
-    for node in graph.limited_nodeid_range(max_iter) {
-
-        brandes_iter_hash_out(
-            graph, 
-            node, 
-            &mut scores
-        )?;
+    let nodes = graph.limited_nodeid_range(max_iter);
+    if !add_sparse_sources(graph, &nodes, &mut scores)? {
+        for node in nodes {
+            dense_hash_iteration(graph, node, &mut scores)?;
+        }
     }
 
     if max_iter.is_none() {
@@ -197,6 +240,18 @@ pub fn brandes_iter_hash_out<G: NumNodes + GetNeighborsForNode>(
     source: NodeId,
     scores: &mut BetweennessScores) 
 -> Result<(),BetweennessCentralityError> 
+{
+    if add_sparse_sources(graph, &[source], scores)? {
+        return Ok(());
+    }
+    dense_hash_iteration(graph, source, scores)
+}
+
+fn dense_hash_iteration<G: NumNodes + GetNeighborsForNode>(
+    graph:  &G,
+    source: NodeId,
+    scores: &mut BetweennessScores)
+-> Result<(),BetweennessCentralityError>
 {
     debug!("initiating brandes_iter_hash_out for source node: {}", source);
 

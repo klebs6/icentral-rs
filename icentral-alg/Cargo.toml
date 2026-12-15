@@ -9,6 +9,7 @@ doc = false
 disable_macro = "0.3.6"
 libc = "0.2"
 renew-traits = "0.1.0"
+same-file = "1"
 tempfile = "3"
 
 [dependencies.icentral-3p]

@@ -12,6 +12,7 @@ version = "0.1.1"
 
 [dependencies.icentral-errors]
 path = "../icentral-errors"
+version = "0.1.0"
 
 [dependencies.icentral-mindexed-map]
 path = "../icentral-mindexed-map"

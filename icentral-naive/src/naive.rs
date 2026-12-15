@@ -1,10 +1,61 @@
 // ---------------- [ File: icentral-naive/src/naive.rs ]
 crate::ix!();
 
+// Keep exact machine-word counts on the usual path. A count at or above
+// usize::MAX uses that value as a marker and stores its natural logarithm
+// separately. The final score needs only the ratio of two positive counts.
+struct RouteCounts {
+    exact: AllPairsShortestPathCounts,
+    logs: HashMap<(NodeId, NodeId), f64>,
+}
+
+impl RouteCounts {
+    fn log_count(&self, pair: (NodeId, NodeId)) -> f64 {
+        match self.exact[pair] {
+            usize::MAX => self.logs[&pair],
+            count => (count as f64).ln(),
+        }
+    }
+
+    fn add_through(&mut self, src: NodeId, via: NodeId, dst: NodeId) {
+        let left = self.exact[(src, via)];
+        let right = self.exact[(via, dst)];
+        if left == 0 || right == 0 {
+            return;
+        }
+        let pair = (src, dst);
+        if let Some(count) = left
+            .checked_mul(right)
+            .and_then(|product| product.checked_add(self.exact[pair]))
+            .filter(|&sum| sum < usize::MAX)
+        {
+            self.exact[pair] = count;
+            return;
+        }
+        // log(exp(a) + exp(b)), with a = -infinity for an empty subtotal.
+        // b is finite, and shifting by the larger term prevents overflow.
+        let a = self.log_count(pair);
+        let b = self.log_count((src, via)) + self.log_count((via, dst));
+        let sum = a.max(b) + (-(a - b).abs()).exp().ln_1p();
+        self.exact[pair] = usize::MAX;
+        self.logs.insert(pair, sum);
+    }
+
+    fn fraction_through(&self, src: NodeId, via: NodeId, dst: NodeId) -> f64 {
+        let total = self.exact[(src, dst)];
+        if total == usize::MAX {
+            let log_fraction = self.log_count((src, via)) + self.log_count((via, dst))
+                - self.log_count((src, dst));
+            return log_fraction.min(0.0).exp();
+        }
+        self.exact[(src, via)] as f64 * self.exact[(via, dst)] as f64 / total as f64
+    }
+}
+
 pub struct NaiveBetweennessCentrality {
     scores: BetweennessScores,
     all_pairs_distances: AllPairsDistances,
-    all_pairs_shortest_path_counts: AllPairsShortestPathCounts,
+    all_pairs_shortest_path_counts: RouteCounts,
 }
 
 impl NaiveBetweennessCentrality {
@@ -33,7 +84,7 @@ impl NaiveBetweennessCentrality {
                 if neighbor != label {
                     let dst = indices[&neighbor];
                     distances[(src, dst)] = 1.0;
-                    paths[(src, dst)] = 1;
+                    paths.exact[(src, dst)] = 1;
                 }
             }
         }
@@ -55,13 +106,12 @@ impl NaiveBetweennessCentrality {
         // diagonal counts prevent using either endpoint as an internal vertex.
         for via in NodeIdRange::new(0, n) {
             for src in NodeIdRange::new(0, n) {
-                let to_via = paths[(src, via)];
-                if to_via == 0 {
+                if paths.exact[(src, via)] == 0 {
                     continue;
                 }
                 for dst in NodeIdRange::new(0, n) {
                     if distances[(src, dst)] == distances[(src, via)] + distances[(via, dst)] {
-                        paths[(src, dst)] += to_via * paths[(via, dst)];
+                        paths.add_through(src, via, dst);
                     }
                 }
             }
@@ -70,8 +120,7 @@ impl NaiveBetweennessCentrality {
         // Graph edges are undirected, so each connected endpoint pair contributes once.
         for src in NodeIdRange::new(0, n) {
             for dst in NodeIdRange::new(src.val() + 1, n - src.val() - 1) {
-                let path_count = paths[(src, dst)];
-                if path_count == 0 {
+                if paths.exact[(src, dst)] == 0 {
                     continue;
                 }
                 for (index, &label) in labels.iter().enumerate() {
@@ -80,9 +129,8 @@ impl NaiveBetweennessCentrality {
                         && via != dst
                         && distances[(src, dst)] == distances[(src, via)] + distances[(via, dst)]
                     {
-                        let through_via = paths[(src, via)] as f64 * paths[(via, dst)] as f64;
                         self.scores
-                            .increase_score_for_node(label, through_via / path_count as f64);
+                            .increase_score_for_node(label, paths.fraction_through(src, via, dst));
                     }
                 }
             }
@@ -109,10 +157,13 @@ impl From<&MutexGuard<'_, Graph<GraphHash>>> for NaiveBetweennessCentrality {
                 n,
                 "naive_betweenness_centrality.distances",
             ),
-            all_pairs_shortest_path_counts: AllPairsShortestPathCounts::new(
-                n,
-                "naive_betweenness_centrality.path_counts",
-            ),
+            all_pairs_shortest_path_counts: RouteCounts {
+                exact: AllPairsShortestPathCounts::new(
+                    n,
+                    "naive_betweenness_centrality.path_counts",
+                ),
+                logs: HashMap::new(),
+            },
         };
         result.compute(graph, &labels);
         result

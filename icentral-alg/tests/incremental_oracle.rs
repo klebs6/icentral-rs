@@ -232,3 +232,47 @@ fn overflowing_path_counts_leave_existing_scores_intact() {
     assert!(format!("{error:?}").contains("shortest-path count"));
     assert_eq!(output.score_for_node(NodeId::zero()), 7.0);
 }
+
+#[test]
+fn direct_source_calls_reject_invalid_edits_before_touching_scores_or_workspace() {
+    use icentral_alg::{icentral_iter, icentral_iter_deletion, icentral_iter_insertion};
+
+    let cycle = component(4, &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+    let ids = [0, 1, 2, 3].map(NodeId::from);
+    let source = ids[0];
+    let mut scores = BetweennessScores::new(4, "single source");
+    for id in ids {
+        scores.set_score_for_node(id, id.val() as f64);
+    }
+    let mut workspace = ICentralWorkspace::new_init_all(4, "single source");
+    workspace.stack_push(ids[3]);
+    let duplicate = Edge::new_with_ids(0, 1);
+    let diagonal = Edge::new_with_ids(0, 2);
+    for (edge, op) in [
+        (duplicate, Operation::Insertion),
+        (duplicate.reversed(), Operation::Insertion),
+        (diagonal, Operation::Deletion),
+        (Edge::new_with_ids(0, 0), Operation::Insertion),
+    ] {
+        assert!(icentral_iter(
+            &mut scores, &cycle, source, edge, &mut workspace, None, None, Some(op),
+        )
+        .is_err());
+        assert_eq!(ids.map(|id| scores.score_for_node(id)), [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(workspace.stack_len(), 1);
+        assert_eq!(workspace.stack_node_at_index(0), ids[3]);
+    }
+    assert!(icentral_iter_insertion(
+        4, &mut scores, &cycle, source, duplicate, &mut workspace, 1.0, true, Operation::Insertion,
+    )
+    .is_err());
+    assert!(icentral_iter_deletion(&mut scores, &cycle, source, diagonal, &mut workspace).is_err());
+    assert_eq!(ids.map(|id| scores.score_for_node(id)), [0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(workspace.stack_len(), 1);
+    assert_eq!(workspace.stack_node_at_index(0), ids[3]);
+
+    // Adding the diagonal removes two equal routes to 2. Source 0 accounts
+    // for half of the unordered pair, reducing each intermediate by 1/4.
+    icentral_iter(&mut scores, &cycle, source, diagonal, &mut workspace, None, None, None).unwrap();
+    assert_eq!(ids.map(|id| scores.score_for_node(id)), [0.0, 0.75, 2.0, 2.75]);
+}

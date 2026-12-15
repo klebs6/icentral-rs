@@ -29,15 +29,13 @@ pub fn icentral_serial_iter(
         .try_distance(node)
         .ok_or_else(|| BetweennessCentralityError::no_key(node.val()))?;
     if src_distance != dst_distance {
-        icentral_iter(
+        crate::icentral_iter::score_validated_source(
             delta_bc_of_vertices,
             component,
             node,
             edge,
             workspace,
-            None,
-            None,
-            Some(op),
+            op,
         )?;
     }
     Ok(())
@@ -105,7 +103,7 @@ pub(crate) fn validate_node(
     Ok(())
 }
 
-fn validate_edit(
+pub(crate) fn validate_edit(
     component: &Component,
     edge: Edge,
     op: Operation,
@@ -163,15 +161,13 @@ pub(crate) fn score_sources(
 
     let mut workspace = ICentralWorkspace::new_init_all(len, "iCentral workspace");
     for &source in sources {
-        icentral_iter(
+        crate::icentral_iter::score_validated_source(
             &mut scores,
             component,
             source,
             edge,
             &mut workspace,
-            None,
-            None,
-            Some(op),
+            op,
         )?;
     }
     Ok(scores)

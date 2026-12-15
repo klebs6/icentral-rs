@@ -85,6 +85,19 @@ impl BrandesGraph {
         Ok(scores)
     }
 
+    /// Accumulate a single source without the final undirected division.
+    pub(crate) fn add_source(
+        &self,
+        source: NodeId,
+        scores: &mut BetweennessScores,
+    ) -> Result<(), BetweennessCentralityError> {
+        let i = self.nodes.binary_search(&source).map_err(|_| BCError::no_key(source.val()))?;
+        for (&id, contribution) in self.nodes.iter().zip(self.accumulate(i..i + 1)) {
+            scores.increase_score_for_node(id, contribution);
+        }
+        Ok(())
+    }
+
     fn accumulate(&self, sources: Range<usize>) -> Vec<f64> {
         let n = self.nodes.len();
         let mut scores = vec![0.0; n];

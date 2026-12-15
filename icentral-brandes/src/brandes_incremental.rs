@@ -135,15 +135,17 @@ fn validate_edit<G: GetNeighborsForNode + NumNodes>(
             return Err(BCError::no_key(endpoint.val()));
         }
     }
-    if src == dst || graph.neighbors(src).contains(&dst) {
-        return Err(BCError::DataMismatch {
-            msg: format!("expected a missing edge between distinct vertices, got ({src}, {dst})"),
-        });
-    }
+    // The incremental workspaces use dense IDs. Reject a sparse score
+    // domain before looking up an endpoint that may have no adjacency row.
     for node in NodeIdRange::new(0, num_nodes) {
         if !scores.contains_node(node) {
             return Err(BCError::no_key(node.val()));
         }
+    }
+    if src == dst || graph.neighbors(src).contains(&dst) {
+        return Err(BCError::DataMismatch {
+            msg: format!("expected a missing edge between distinct vertices, got ({src}, {dst})"),
+        });
     }
     Ok(num_nodes)
 }

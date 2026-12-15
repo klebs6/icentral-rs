@@ -110,6 +110,41 @@ fn enumerated_scores(n: usize, edges: &[(usize, usize)]) -> Vec<f64> {
 }
 
 #[test]
+fn shortest_path_multiplicity_can_exceed_machine_words() {
+    // There are 2^66 shortest paths between the two singleton ends. Every
+    // pair of consecutive layers is complete bipartite.
+    let mut layers = vec![vec![0]];
+    for i in 0..66 {
+        layers.push(vec![2 * i + 1, 2 * i + 2]);
+    }
+    layers.push(vec![133]);
+    let mut edges = Vec::new();
+    for pair in layers.windows(2) {
+        for &a in &pair[0] {
+            for &b in &pair[1] {
+                edges.push((a, b));
+            }
+        }
+    }
+    let actual = scores(134, &edges);
+    for (i, layer) in layers.iter().enumerate() {
+        // Paths crossing this layer split credit evenly. Two endpoints in
+        // one adjacent layer can also use any neighbor as a middle vertex.
+        let left: usize = layers[..i].iter().map(Vec::len).sum();
+        let right: usize = layers[i + 1..].iter().map(Vec::len).sum();
+        let mut expected = (left * right) as f64 / layer.len() as f64;
+        for j in 1..layers.len() - 1 {
+            if j.abs_diff(i) == 1 {
+                expected += 1.0 / (layers[j - 1].len() + layers[j + 1].len()) as f64;
+            }
+        }
+        for &v in layer {
+            assert!((actual[v] - expected).abs() < 1e-9, "vertex {v}: {} vs {expected}", actual[v]);
+        }
+    }
+}
+
+#[test]
 fn matches_explicit_shortest_route_enumeration_on_every_five_vertex_graph() {
     let n = 5;
     let possible_edges: Vec<_> = (0..n)

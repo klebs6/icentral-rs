@@ -923,6 +923,26 @@ mod reset_tests {
         assert_eq!(graph.path_count_for_node(a), 0);
     }
     #[test]
+    fn duplicate_muc_insert_refreshes_absent_and_stale_memberships() {
+        let mut graph = Graph::<GraphHash>::empty("duplicate MUC insert");
+        let [a, b, c] = [17, 38, 71].map(NodeId::from);
+        graph.insert_edge(&Edge::new(a, b)).unwrap();
+        graph.insert_edge(&Edge::new(b, c)).unwrap();
+        graph.try_insert_edge_update_muc(&Edge::new(b, a)).unwrap();
+        assert_ne!(graph.nodeid_to_mucid(a), graph.nodeid_to_mucid(b));
+        assert_eq!(graph.num_edges(), 2);
+
+        // A normal insertion invalidates the index and closes the triangle.
+        graph.insert_edge(&Edge::new(c, a)).unwrap();
+        graph.try_insert_edge_update_muc(&Edge::new(a, c)).unwrap();
+        let merged = graph.nodeid_to_mucid(a);
+        assert_eq!(graph.nodeid_to_mucid(b), merged);
+        assert_eq!(graph.nodeid_to_mucid(c), merged);
+        assert_eq!(graph.muc(merged).num_edges(), 3);
+        assert_eq!(graph.num_edges(), 3);
+    }
+
+    #[test]
     fn graph_conversion_and_muc_rebuild_preserve_isolated_vertices() {
         let mut graph = Graph::<GraphHash>::empty("mutable MUC index");
         let [zero, one, two, three, four, five] = [17, 38, 71, 95, 112, 127].map(NodeId::from);

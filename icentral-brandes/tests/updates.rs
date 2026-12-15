@@ -130,3 +130,56 @@ fn source_blocks_add_each_contribution_once() {
     }
     assert_eq!(*scores.lock().unwrap(), [0.0, 2.0, 2.0, 0.0]);
 }
+
+#[test]
+fn sparse_graph_labels_survive_full_partial_and_single_source_traversals() {
+    use icentral_brandes::{
+        brandes_bc, brandes_bc_hash_out, brandes_betweenness_centrality,
+        brandes_betweenness_centrality_iteration, brandes_iter_hash_out, brandes_iter_with_graph,
+    };
+    use icentral_scores::CreateScoresVector;
+
+    let mut graph = Graph::<GraphHash>::empty("sparse path");
+    for (src, dst) in [(20, 400), (400, 900)] {
+        graph.insert_edge(&Edge::new_with_ids(src, dst)).unwrap();
+    }
+    let [a, b, c] = [20, 400, 900].map(NodeId::from);
+    let check = |scores: BetweennessScores, middle: f64| {
+        assert_eq!(scores.len(), 3);
+        assert_eq!([a, b, c].map(|v| scores.score_for_node(v)), [0.0, middle, 0.0]);
+    };
+    check(graph.create_scores_vector(), 0.0);
+    check(brandes_betweenness_centrality(&graph).unwrap(), 1.0);
+    check(brandes_bc(&mut graph, None).unwrap(), 1.0);
+    check(brandes_bc_hash_out(&graph, None).unwrap(), 1.0);
+    // A source budget returns raw contributions, even when it covers all nodes.
+    for limit in 0..=3 {
+        let expected = graph.limited_nodeid_range(Some(limit))
+            .into_iter().filter(|&v| v != b).count() as f64;
+        check(brandes_bc(&mut graph, Some(limit)).unwrap(), expected);
+        check(brandes_bc_hash_out(&graph, Some(limit)).unwrap(), expected);
+    }
+    let mut scores = graph.create_scores_vector();
+    brandes_betweenness_centrality_iteration(&graph, a, &mut scores).unwrap();
+    brandes_iter_hash_out(&graph, c, &mut scores).unwrap();
+    brandes_iter_with_graph(&mut graph, a, &mut scores).unwrap();
+    assert!(brandes_iter_hash_out(&graph, NodeId::zero(), &mut scores).is_err());
+    check(scores, 3.0);
+}
+
+#[test]
+fn incremental_rejects_missing_dense_keys_before_accessing_neighbors() {
+    use icentral_scores::CreateScoresVector;
+
+    let mut graph = Graph::<GraphHash>::empty("sparse edit");
+    graph.insert_edge(&Edge::new_with_ids(20, 400)).unwrap();
+    let mut scores = graph.create_scores_vector();
+    let graph = Arc::new(Mutex::new(graph));
+    assert!(incremental_brandes(
+        Arc::clone(&graph), NodeId::zero(), NodeId::from(1), &mut scores,
+    ).is_err());
+    assert!(!graph.is_poisoned());
+    assert_eq!(scores.len(), 2);
+    assert_eq!(scores.score_for_node(NodeId::from(20)), 0.0);
+    assert_eq!(scores.score_for_node(NodeId::from(400)), 0.0);
+}

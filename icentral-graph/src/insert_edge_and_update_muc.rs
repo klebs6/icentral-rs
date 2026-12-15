@@ -18,11 +18,13 @@ where
                 msg: format!("cannot insert a self-loop into the minimum-union-cycle index: {edge:?}"),
             });
         }
-        if self.has_edge(edge) {
-            return Ok(());
-        }
+        // A normal insertion can leave membership stale even when the
+        // requested edge is already present in the graph.
         if !self.muc_index_current {
             self.find_mucs_fast()?;
+        }
+        if self.has_edge(edge) {
+            return Ok(());
         }
 
         let src = self.nodeid_to_mucid(edge.src);

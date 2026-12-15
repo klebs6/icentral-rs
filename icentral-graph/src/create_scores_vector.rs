@@ -9,6 +9,11 @@ impl<GH> CreateScoresVector for Graph<GH> {
 
         let name = name![self.name(), "create_scores_vector::scores"];
 
-        BetweennessScores::new(self.num_nodes(), name)
+        let nodes = self.nodes_map.mapped_nodes();
+        if nodes.iter().all(|node| node.val() < nodes.len()) {
+            BetweennessScores::new(nodes.len(), name)
+        } else {
+            BetweennessScores::new_from_nodeids(nodes, name)
+        }
     }
 }
