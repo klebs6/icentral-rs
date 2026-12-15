@@ -117,6 +117,9 @@ impl BrandesGraph {
                 cursor += 1;
                 let next_distance = distance[vertex] + 1;
                 let paths = count[vertex];
+                // FIFO order settles every predecessor before this vertex.
+                // Check the completed count once, including at a sink.
+                logarithmic |= !paths.is_finite();
                 for &neighbor in &self.outgoing[vertex] {
                     if distance[neighbor] == usize::MAX {
                         distance[neighbor] = next_distance;
@@ -125,9 +128,6 @@ impl BrandesGraph {
                         queue.push(neighbor);
                     } else if distance[neighbor] == next_distance {
                         count[neighbor] += paths;
-                        // Discovery only copies a count. The first overflow
-                        // must occur when another shortest path is added.
-                        logarithmic |= !count[neighbor].is_finite();
                     }
                 }
             }
@@ -316,6 +316,35 @@ mod tests {
         assert_eq!(graph.accumulate(0..5), [0.0, 0.0, 2.0, 0.0, 0.0]);
         assert_eq!(graph.accumulate(1..5), [0.0, 0.0, 1.0, 0.0, 0.0]);
     }
+
+    #[test]
+    fn only_the_terminal_sink_exceeds_the_float_range() {
+        // From 0, the fork has 16^255 = 2^1020 paths. Both arms fit
+        // in f64, but their counts sum to 2^1024 at a sink with no arcs.
+        let (fork, a, b, sink, n) = (255usize, 256, 257, 258, 259);
+        let mut rows = vec![vec![]; n];
+        for i in 0..fork {
+            rows[i] = vec![NodeId::from(i + 1); 16];
+        }
+        rows[fork] = vec![NodeId::from(a); 4];
+        rows[fork].extend([NodeId::from(b); 12]);
+        rows[a].push(NodeId::from(sink));
+        rows[b].push(NodeId::from(sink));
+        let graph = BrandesGraph::new(&Fixture(rows), node_ids(n)).unwrap();
+        let scores = graph.accumulate(0..1);
+
+        // Each internal chain vertex carries every later target.
+        // Only the sink's unit contribution is shared by the two arms.
+        assert_eq!(scores.len(), n);
+        assert_eq!(scores[0], 0.0);
+        for i in 1..=fork {
+            assert!((scores[i] - (n - 1 - i) as f64).abs() < 1e-7);
+        }
+        assert!((scores[a] - 0.25).abs() < 1e-12);
+        assert!((scores[b] - 0.75).abs() < 1e-12);
+        assert_eq!(scores[sink], 0.0);
+    }
+
 
     #[test]
     #[ignore = "run explicitly in release mode to measure Brandes"]
