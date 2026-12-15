@@ -1,86 +1,60 @@
 // ---------------- [ File: icentral-count-bcc/src/count_bcc.rs ]
 crate::ix!();
 
-/**
-  | counts the number of biconnected components
-  | in the graph that have at least @num_edges
-  | edges
-  |
-  */
-pub fn count_bcc<G, GH>(
-    graph:     &mut G,
-    num_edges: i32
-
-) -> Result<(),BetweennessCentralityError> 
-
-where G: PrintHeader + NumEdges + FindBiconnectedComponent,
-      GH: BccGraphHashInterface + NumEdges
+/// Log how many blocks contain at least the specified number of edges.
+pub fn count_bcc<G, GH>(graph: &mut G, num_edges: i32) -> Result<(), BetweennessCentralityError>
+where
+    G: PrintHeader + NumEdges + FindBiconnectedComponent,
+    GH: BccGraphHashInterface + NumEdges,
 {
+    let threshold = usize::try_from(num_edges)?;
     graph.print_header();
 
-    let mut bcc_vec: Vec<GH> = default!();
+    let mut blocks = Vec::<GH>::new();
+    graph.find_bicon_component(&mut blocks);
+    let (largest, second_largest, matching) =
+        summarize_edges(blocks.iter().map(NumEdges::num_edges), threshold);
 
-    graph.find_bicon_component(&mut bcc_vec);
-
-    let mut bcc_sz_vec: Vec<i32> = vec![];
-
-    let mut num_bcc: i32 = 0;
-
-    if bcc_vec.len() > 1 {
-
-        for i in 0..bcc_vec.len() {
-
-            bcc_sz_vec.push(bcc_vec[i].num_edges().try_into()?);
-
-            if bcc_vec[i].num_edges() >= num_edges.try_into()? {
-
-                num_bcc += 1;
-            }
-        }
-    }
-
-    debug!("");
-
-    if bcc_sz_vec.len() > 2 {
-
-        bcc_sz_vec.sort();
-
-        debug!(
-            "Num edges in LargestBiconnectedComponents: [{}]", 
-            bcc_sz_vec.iter().last().unwrap()
-        );
-
-        debug!(
-            "Num edges in 2nd largest BiconnectedComponents: [{}]", 
-            bcc_sz_vec[bcc_sz_vec.len() - 2]
-        );
-    }
-
-    debug!("");
-
-    let frac_edges_in_lbcc: f64 = {
-        let t0 = *bcc_sz_vec.iter().last().unwrap() as f64;
-        let t1 = graph.num_edges() as f64;
-        t0 / t1
+    let total_edges = graph.num_edges();
+    let fraction = if total_edges == 0 {
+        0.0
+    } else {
+        largest as f64 / total_edges as f64
     };
-
-    debug!(
-        "Frac edges in LargestBiconnectedComponents:  [{}]", 
-        frac_edges_in_lbcc
-    );
-
-    debug!("");
-
-    debug!(
-        "Num BiconnectedComponents:   [{}]", 
-        bcc_vec.len()
-    );
-
-    debug!(
-        "Num BiconnectedComponents with # edges >= {}: [{}]", 
-        num_edges, 
-        num_bcc
-    );
-
+    debug!("Edges in largest block: {largest}");
+    debug!("Edges in second largest block: {second_largest}");
+    debug!("Fraction of edges in largest block: {fraction}");
+    debug!("Number of blocks: {}", blocks.len());
+    debug!("Number of blocks with at least {threshold} edges: {matching}");
     Ok(())
+}
+
+fn summarize_edges(
+    sizes: impl IntoIterator<Item = usize>,
+    threshold: usize,
+) -> (usize, usize, usize) {
+    let (mut largest, mut second_largest, mut matching) = (0, 0, 0);
+    for size in sizes {
+        if size > largest {
+            second_largest = largest;
+            largest = size;
+        } else {
+            second_largest = second_largest.max(size);
+        }
+        matching += usize::from(size >= threshold);
+    }
+    (largest, second_largest, matching)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summarizes_empty_single_and_tied_blocks() {
+        assert_eq!(summarize_edges([], 1), (0, 0, 0));
+        assert_eq!(summarize_edges([3], 3), (3, 0, 1));
+        assert_eq!(summarize_edges([3, 5, 1, 5, 2], 3), (5, 5, 3));
+        assert_eq!(summarize_edges([5, 3, 5], 6), (5, 5, 0));
+    }
 }

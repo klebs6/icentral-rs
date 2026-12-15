@@ -62,7 +62,7 @@ impl Edges {
 
         let mut edges = g.edges().clone();
 
-        edges.set_name(name);
+        edges.name = name.to_owned();
 
         edges
     }
@@ -114,33 +114,31 @@ impl Edges {
     }
 
     pub fn extend(&mut self, other: &Edges) {
-        self.inner.extend(other.inner.clone());
+        self.inner.extend(other.inner.iter().copied());
     }
 
     pub fn connects(&self, src: NodeId, dst: NodeId) -> bool {
 
         debug!("from Edges, check whether we have an edge connection between {} and {}", src, dst);
 
-        let mut e1: Edge = Edge::new(src,dst);
-        let mut e2: Edge = Edge::new(dst,src);
-
-        self.has_edge(&e1) || self.has_edge(&e2)
+        let edge = Edge { src, dst };
+        self.has_edge(&edge) || self.has_edge(&edge.reversed())
     }
 
     pub fn unlink_all(&mut self, src: NodeId, dst: NodeId) {
 
         debug!("from Edges, unlink_all edges between src {} and dst {}", src, dst);
 
-        let mut e0 = Edge::new(src,dst);
-        let mut e1 = Edge::new(dst,src);
-
-        self.remove_edge(&e0);
-        self.remove_edge(&e1);
+        let edge = Edge { src, dst };
+        self.remove_edge(&edge);
+        if src != dst {
+            self.remove_edge(&edge.reversed());
+        }
     }
 
     pub fn edges_to_node(&self, src: NodeId) -> Vec<Edge> {
 
-        let edges_to = self.inner.iter().cloned().filter(|e| e.dst == src).collect();
+        let edges_to = self.inner.iter().filter(|e| e.dst == src).copied().collect();
 
         debug!("computed edges_to_node {:?} for node: {}", edges_to, src);
 
@@ -149,7 +147,7 @@ impl Edges {
 
     pub fn edges_from_node(&self, src: NodeId) -> Vec<Edge> {
 
-        let edges_from = self.inner.iter().cloned().filter(|e| e.src == src).collect();
+        let edges_from = self.inner.iter().filter(|e| e.src == src).copied().collect();
 
         debug!("computed edges_from_node {:?} for node: {}", edges_from, src);
 

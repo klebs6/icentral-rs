@@ -14,6 +14,7 @@ where GH
 + MappedNodes
 + NumNodes
 + ExtendWith<GH>
++ CreateNamedEmpty
 {
     fn construct_mucs(&mut self, conn_comp_vec: Vec<GH>)
     {

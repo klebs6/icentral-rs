@@ -12,10 +12,17 @@ pub struct ConnectionVertexDescriptor {
     subgraph_micentraltude: usize,
 }
 
-/**
-  | not sure yet TODO
-  |
-  */
+impl ConnectionVertexDescriptor {
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    pub fn attachment_size(&self) -> usize {
+        self.subgraph_micentraltude
+    }
+}
+
+/// A cycle component and its attached subgraphs used for centrality scoring.
 pub struct MinimumUnionCycle<GH> {
     
     conn_vertex_map:     Arc<Mutex<ConnVertexMap>>,
@@ -81,12 +88,19 @@ where GH: ExtendWith<GH>
     }
 }
     
-impl<GH> Default for MinimumUnionCycle<GH> {
+impl<GH: CreateNamedEmpty> Default for MinimumUnionCycle<GH> {
 
     fn default() -> Self {
         Self {
+            conn_vertex_map: arcmut![ConnVertexMap::empty_mapped("muc connections")],
+            subgraph_map: SubGraphMap::empty_mapped("muc attachments"),
+            muc_subgraph: GH::empty("muc graph"),
+            id: MinimumUnionCycleId::inf(),
             valid: true,
-            ..Default::default()
+            muc_fast_subgraph: SubGraph::empty("muc dense graph"),
+            tmp_conn_vertex_map: ConnVertexMap::empty_mapped("muc local connections"),
+            tmp_subgraph_map: SubGraphMap::empty_mapped("muc local attachments"),
+            print_nodes: AtomicBool::new(false),
         }
     }
 }
@@ -226,8 +240,8 @@ where GH: GetConnectedComponentSizes
 
         let mut to_insert = vec![];
 
-        if let conn_vertex_map = other.conn_vertex_map.lock()? {
-
+        {
+            let conn_vertex_map = other.conn_vertex_map.lock()?;
             for (conn_vert,v) in conn_vertex_map.iter() {
 
                 for i in 0..v.len() {
@@ -241,7 +255,7 @@ where GH: GetConnectedComponentSizes
         }
 
         for (src,dst) in to_insert.iter() {
-            self.muc_subgraph.insert_edge(&Edge::new(*src, *dst));
+            self.muc_subgraph.insert_edge(&Edge::new(*src, *dst))?;
         }
 
         Ok(())
@@ -278,6 +292,20 @@ where GH: GetConnectedComponentSizes
         debug!("in muc with id={}, setting muc_subgraph", self.id);
 
         self.muc_subgraph = gh;
+    }
+
+    /// Add a complete cycle before replacing the internal topology.
+    pub fn try_insert_cycle(&mut self, cycle: &Cycle) -> Result<(), BetweennessCentralityError>
+    where
+        GH: CreateNamedEmpty + ExtendWith<GH, Error = BetweennessCentralityError>,
+    {
+        let mut graph = GH::empty("merged MUC");
+        graph.extend_with(&self.muc_subgraph)?;
+        for edge in cycle.edges() {
+            graph.insert_edge(edge)?;
+        }
+        self.muc_subgraph = graph;
+        Ok(())
     }
 
     pub fn insert_subgraph(&mut self, idx: NodeId, g: Arc<GH>) 
@@ -327,9 +355,9 @@ where GH: GetConnectedComponentSizes
 
         let mut result = vec![];
 
-        if let conn_vertex_map = self.conn_vertex_map.lock()? {
-
-            for (id,ids) in conn_vertex_map.iter() {
+        {
+            let conn_vertex_map = self.conn_vertex_map.lock()?;
+            for (id, _) in conn_vertex_map.iter() {
 
                 result.push(ConnectionVertexDescriptor {
                     id,
@@ -348,8 +376,8 @@ where GH: GetConnectedComponentSizes
 
         let mut res = vec![];
 
-        if let conn_vertex_map = self.conn_vertex_map.lock()? {
-
+        {
+            let conn_vertex_map = self.conn_vertex_map.lock()?;
             for (id1,ids) in conn_vertex_map.iter() {
 
                 for id2 in ids.iter() {
@@ -375,8 +403,8 @@ where GH: GetConnectedComponentSizes
     {
         warn!("make sure the node with id={} exists in the muc with id={}! this function will blindly insert it!", id, self.id);
 
-        if let mut conn_vertex_map = self.conn_vertex_map.lock()? {
-
+        {
+            let mut conn_vertex_map = self.conn_vertex_map.lock()?;
             if let Some(v) = conn_vertex_map.vertices_for_node_mut(id) {
 
                 v.push(nbr);
@@ -408,8 +436,8 @@ where GH: GetConnectedComponentSizes
     pub fn compute_bc_initialize_tmp_conn_vertex_map(&mut self) 
     -> Result<(),BetweennessCentralityError> 
     {
-        if let conn_vertex_map = self.conn_vertex_map.lock()? {
-
+        {
+            let conn_vertex_map = self.conn_vertex_map.lock()?;
             for (k,v) in conn_vertex_map.iter() {
 
                 let new_v: NodeId = self.muc_fast_subgraph.label_map_outin(k);
@@ -481,7 +509,7 @@ where GH: GetConnectedComponentSizes
 
             for &v_n in nbrs.iter() {
 
-                if self.muc_fast_subgraph.distance(v_n) < 0.0 {
+                if self.muc_fast_subgraph.distance_is_infinite(v_n) {
 
                     self.muc_fast_subgraph.enqueue(v_n);
 
@@ -498,7 +526,7 @@ where GH: GetConnectedComponentSizes
                         self.muc_fast_subgraph.path_count_for_node(v_i)
                     );
 
-                    self.muc_fast_subgraph.parents_for_node(v_n).push(v_i);
+                    self.muc_fast_subgraph.add_parent(v_n, v_i);
                 }
             }
         }
@@ -512,75 +540,60 @@ where GH: GetConnectedComponentSizes
         source: NodeId, 
         scores: &mut BetweennessScores)
     {
-        if self.tmp_conn_vertex_map.has_mapping_for_node(source)
-        && self.tmp_conn_vertex_map.has_mapping_for_node(v_n)
-        && source != v_n 
-        {
-            let mut vg_s: usize = 0;
-            let mut vg_n: usize = 0;
+        let outside_source = self.attachment_size(source);
+        self.accumulate_dependency(v_n, source, outside_source, scores);
+    }
 
-            vg_s = self.tmp_subgraph_map.subgraph_for_node(source).num_nodes();
-            vg_n = self.tmp_subgraph_map.subgraph_for_node(v_n).num_nodes();
-
-            let c_t: usize = vg_s * vg_n;
-
-            self.muc_fast_subgraph.increment_sigma_value_for_node(v_n, c_t as f64);
-
-            let new_v_n: NodeId = self.muc_fast_subgraph.label_map_inout(v_n);
-
-            scores.set_score_for_node(
-                new_v_n, 
-                scores.score_for_node(new_v_n) + c_t as f64
-            );
+    fn accumulate_dependency(
+        &mut self,
+        v_n: NodeId,
+        source: NodeId,
+        outside_source: f64,
+        scores: &mut BetweennessScores,
+    ) {
+        let original = self.muc_fast_subgraph.label_map_inout(v_n);
+        if outside_source != 0.0 && source != v_n {
+            let c_t = outside_source * self.attachment_size(v_n);
+            self.muc_fast_subgraph.increment_sigma_value_for_node(v_n, c_t);
+            scores.increase_score_for_node(original, c_t);
         }
 
-        for i in 0..self.muc_fast_subgraph.parents_for_node(v_n).len() {
-
-            let v_p: NodeId = self.muc_fast_subgraph.parents_for_node(v_n)[i];
+        let delta = self.muc_fast_subgraph.pair_dependency_for_node(v_n);
+        let outside_delta = self.muc_fast_subgraph.sigma_value_for_node(v_n);
+        for v_p in self.muc_fast_subgraph.parents_for_node(v_n) {
 
             let sp_sn = self.muc_fast_subgraph.path_count_ratio(v_p, v_n);
 
             self.muc_fast_subgraph.increment_pair_dependency_for_node(
                 v_p, 
-                sp_sn * (1.0 + self.muc_fast_subgraph.pair_dependency_for_node(v_n))
+                sp_sn * (1.0 + delta)
             );
 
-            if self.tmp_conn_vertex_map.has_mapping_for_node(source) {
+            if outside_source != 0.0 {
 
                 self.muc_fast_subgraph.increment_sigma_value_for_node(
                     v_p, 
-                    self.muc_fast_subgraph.sigma_value_for_node(v_n) * sp_sn
+                    outside_delta * sp_sn
                 );
 
                 let new_v_p: NodeId = self.muc_fast_subgraph.label_map_inout(v_p);
 
-                scores.set_score_for_node(
-                    new_v_p,
-                    scores.score_for_node(new_v_p) + self.muc_fast_subgraph.sigma_value_for_node(v_n) * sp_sn
-                );
+                scores.increase_score_for_node(new_v_p, outside_delta * sp_sn);
             }
         }
 
         if source != v_n {
-
-            let new_v_n: NodeId = self.muc_fast_subgraph.label_map_inout(v_n);
-
-            scores.set_score_for_node(
-                new_v_n, 
-                scores.score_for_node(new_v_n) + self.muc_fast_subgraph.pair_dependency_for_node(v_n)
-            );
+            scores.increase_score_for_node(original, delta * (1.0 + 2.0 * outside_source));
+        } else if outside_source != 0.0 {
+            scores.increase_score_for_node(original, delta * 2.0 * outside_source);
         }
+    }
 
-        if self.tmp_conn_vertex_map.has_mapping_for_node(source) {
-
-            let vg_s: f64 = self.tmp_subgraph_map.subgraph_for_node(source).num_nodes() as f64;
-
-            let new_v_n: NodeId = self.muc_fast_subgraph.label_map_inout(v_n);
-
-            scores.set_score_for_node(
-                new_v_n, 
-                scores.score_for_node(new_v_n) + self.muc_fast_subgraph.pair_dependency_for_node(v_n) * vg_s * 2.0
-            );
+    fn attachment_size(&self, node: NodeId) -> f64 {
+        if self.tmp_subgraph_map.has_mapping_for_node(node) {
+            self.tmp_subgraph_map.subgraph_for_node(node).num_nodes() as f64
+        } else {
+            0.0
         }
     }
 
@@ -592,9 +605,10 @@ where GH: GetConnectedComponentSizes
         self.initialize_bfs_for_node_in_the_muc(source);
 
         let mut stack = self.build_stack_for_bfs();
+        let outside_source = self.attachment_size(source);
 
         while let Some(v_n) = stack.pop() {
-            self.bfs_process_stack_item(v_n, source, scores);
+            self.accumulate_dependency(v_n, source, outside_source, scores);
         }
     }
 
@@ -617,20 +631,15 @@ where GH: GetConnectedComponentSizes
 
             if size_vec.len() > 1 {
 
-                let mut sub: i32 = 0;
-
-                for i in 0..size_vec.len() {
-                    sub += size_vec[i] * size_vec[i];
+                let mut seen = 0.0;
+                let mut cross_branch_pairs = 0.0;
+                for size in size_vec {
+                    let size = size as f64;
+                    cross_branch_pairs += seen * size;
+                    seen += size;
                 }
-
-                let vg_i: f64 = v.num_nodes() as f64;
-
-                let new_node_id: NodeId = self.muc_fast_subgraph.label_map_inout(k);
-
-                scores.set_score_for_node(
-                    new_node_id, 
-                    scores.score_for_node(new_node_id) + vg_i * vg_i - (sub as f64)
-                );
+                let original = self.muc_fast_subgraph.label_map_inout(k);
+                scores.increase_score_for_node(original, 2.0 * cross_branch_pairs);
             }
         }
 
@@ -650,12 +659,8 @@ where GH: GetConnectedComponentSizes
         // muc it's betweenness centrality init bc
         // of all nodes to zero
         //
-        scores.clear();
-
         if !self.valid {
-
-            warn!("tried to compute betweenness centrality on an invalid muc! may want to investigate this!");
-
+            scores.clear();
             return Ok(());
         }
 
@@ -665,132 +670,75 @@ where GH: GetConnectedComponentSizes
 
         self.compute_bc_initialize_tmp_subgraph_map()?;
 
-        self.initialize_scores_for_muc_subgraph(scores);
-
-        // do BFS's from the nodes in the muc
-
+        let mut result = BetweennessScores::new_from_graph_ref(&self.muc_subgraph, "muc scores");
         let max_iter = self.adjust_max_iter(max_iter);
-
-        self.do_bf_searches_from_the_nodes_in_the_muc(max_iter, scores);
-
-        self.update_scores_after_bfs(scores);
-
+        self.do_bf_searches_from_the_nodes_in_the_muc(max_iter, &mut result);
+        self.update_scores_after_bfs(&mut result)?;
+        *scores = result;
         Ok(())
     }
 
-    /* ------- Incremental algorithm on top of MinimumUnionCycle  ------- */
-    
-    //////////////////////////////////////////////////
-    //IMP:: FOR NOW THIS GUY DOESN'T USE fast_subgraph
-    //////////////////////////////////////////////////
-    //void muc_t::compute_bc_inc(tr1_map_t(double)& scores,
-    //                        node_id_t src,
-    //                        node_id_t dst)
-    //{
-    //    if(!valid)
-    //        return;
-    //
-    //    //scores will have for each vertex in the muc it's betweenness centrality
-    //    muc_subgraph.remove_edge(src, dst);
-    //    tr1_map_t(int) src_distances, dst_distances;
-    //    muc_subgraph.find_single_source_shortest_paths(src, src_distances);
-    //    muc_subgraph.find_single_source_shortest_paths(dst, dst_distances);
-    //    
-    //    //this must be commented in general.. if it's there it makes scores contain deltas
-    //    //bcc_subgraph.i_fill_map<double>(scores, 0);
-    //    
-    //    for(graph_hash_t::nodes_map_t::iterator
-    //                        it =  muc_subgraph.nodes_map.begin();
-    //                        it != muc_subgraph.nodes_map.end();
-    //                        ++it) {
-    //        node_id_t source = it->first;
-    //        if(src_distances[source] != dst_distances[source]) {
-    //            i_iteration(source, 
-    //                    src, 
-    //                    dst, 
-    //                    src_distances[source], 
-    //                    dst_distances[source], 
-    //                    scores);
-    //        }
-    //    }
-    //    muc_subgraph.insert_edge(src, dst);
-    //}
-    pub fn compute_bc_inc(&mut self, 
-        scores:   &mut BetweennessScores,
-        mut src:  NodeId,
-        mut dst:  NodeId,
-        max_iter: Option<usize>) 
-    -> Result<(),BetweennessCentralityError> 
-    {
+    /// Apply the exact centrality delta for an edge already present in the MUC.
+    ///
+    /// The pre-insertion and post-insertion passes are restricted to sources
+    /// whose distances to the edited endpoints differ before insertion.
+    pub fn compute_bc_inc(
+        &mut self,
+        scores: &mut BetweennessScores,
+        src: NodeId,
+        dst: NodeId,
+        max_iter: Option<usize>,
+    ) -> Result<(), BetweennessCentralityError> {
         if !self.valid {
             return Ok(());
         }
 
-        self.muc_fast_subgraph.reset_with(&self.muc_subgraph);
-
-        self.tmp_conn_vertex_map.clear();
-
-        self.tmp_subgraph_map.clear();
-
-        if let conn_vertex_map = self.conn_vertex_map.lock()? {
-
-            for (k,v) in conn_vertex_map.iter() {
-
-                let new_v: NodeId = self.muc_fast_subgraph.label_map_outin(k);
-
-                self.tmp_conn_vertex_map.set_vertex_map_for_node(new_v,v.clone());
+        for endpoint in [src, dst] {
+            if !self.muc_subgraph.has_map_for_node(endpoint) {
+                return Err(BetweennessCentralityError::no_key(endpoint.val()));
             }
         }
+        self.compute_bc_initialize();
+        self.compute_bc_initialize_tmp_conn_vertex_map()?;
+        self.compute_bc_initialize_tmp_subgraph_map()?;
 
-        for (k,v) in self.subgraph_map.iter() {
-
-            let new_v: NodeId = self.muc_fast_subgraph.label_map_outin(k);
-
-            self.tmp_subgraph_map.set_subgraph_map_for_node(new_v,v.clone());
+        let local_src = self.muc_fast_subgraph.label_map_outin(src);
+        let local_dst = self.muc_fast_subgraph.label_map_outin(dst);
+        if !self.muc_fast_subgraph.connects(local_src, local_dst) {
+            return Err(BetweennessCentralityError::DataMismatch {
+                msg: format!("inserted edge {src:?}–{dst:?} is missing from MUC {}", self.id),
+            });
         }
+        let limit = self.adjust_max_iter(max_iter);
+        let mut before = BetweennessScores::new_from_graph_ref(&self.muc_subgraph, "old MUC scores");
+        let mut after = BetweennessScores::new_from_graph_ref(&self.muc_subgraph, "new MUC scores");
 
-        src = self.muc_fast_subgraph.label_map_outin(src);
-        dst = self.muc_fast_subgraph.label_map_outin(dst);
-
-        // scores will have for each vertex in the
-        // muc it's betweenness centrality
-        //
-        self.muc_fast_subgraph.remove_edge_between_nodes(src, dst);
-
-        let src_distances = self.muc_fast_subgraph.find_single_source_shortest_paths(src)?;
-        let dst_distances = self.muc_fast_subgraph.find_single_source_shortest_paths(dst)?;
-
-        // this must be commented in general.. if
-        // it's there it makes scores contain
-        // deltas
-        //
-        // bcc_subgraph.i_fill_map<double>(scores, 0);
-
-        let max_iter = match max_iter {
-            Some(max_iter) => min(max_iter,self.muc_fast_subgraph.num_nodes()),
-            None           => self.muc_fast_subgraph.num_nodes(),
-        };
-
-        for source in NodeIdRange::new(0,max_iter) {
-
-            if src_distances.distance(source) != dst_distances.distance(source) {
-
-                self.iteration(
-                    source, 
-                    src, 
-                    dst, 
-                    src_distances.distance(source), 
-                    dst_distances.distance(source), 
-                    scores
-                );
+        self.muc_fast_subgraph.remove_edge_between_nodes(local_src, local_dst)?;
+        let sources = (|| {
+            let src_distances = self.muc_fast_subgraph.find_single_source_shortest_paths(local_src)?;
+            let dst_distances = self.muc_fast_subgraph.find_single_source_shortest_paths(local_dst)?;
+            let sources: Vec<_> = NodeIdRange::new(0, limit)
+                .into_iter()
+                .filter(|&source| src_distances.distance(source) != dst_distances.distance(source))
+                .collect();
+            for &source in &sources {
+                self.do_bfs_for_node_in_the_muc(source, &mut before);
             }
+            Ok::<_, BetweennessCentralityError>(sources)
+        })();
+        self.muc_fast_subgraph.insert_edge_between_nodes(local_src, local_dst)?;
+        let sources = sources?;
+
+        for source in sources {
+            self.do_bfs_for_node_in_the_muc(source, &mut after);
         }
-
-        self.muc_fast_subgraph.insert_edge_between_nodes(src, dst);
-
+        for vertex in self.muc_subgraph.mapped_nodes() {
+            let delta = (after.score_for_node(vertex) - before.score_for_node(vertex)) / 2.0;
+            scores.increase_score_for_node(vertex, delta);
+        }
         Ok(())
     }
-    
+
     pub fn iteration(&mut self, 
         source:      NodeId,
         mut src:    NodeId,
@@ -806,15 +754,17 @@ where GH: GetConnectedComponentSizes
             &mut dst_distance
         );
 
-        if dst_distance - src_distance == 1.0 {
-
-            // dbg_iteration(source, src, dst, src_distance, dst_distance, scores);
-            self.iteration_1(source, src, dst, src_distance, dst_distance, scores);;
-
+        if src_distance == dst_distance {
+            return;
+        }
+        let result = if dst_distance - src_distance == 1.0 {
+            self.iteration_1(source, src, dst, src_distance, dst_distance, scores)
         } else {
+            self.iteration_2(source, src, dst, src_distance, dst_distance, scores)
+        };
 
-            // dbg_iteration(source, src, dst, src_distance, dst_distance, scores);
-            self.iteration_2(source, src, dst, src_distance, dst_distance, scores);;
+        if let Err(error) = result {
+            error!("could not update MUC {} scores for source {source}: {error:?}", self.id);
         }
     }
 
@@ -828,6 +778,21 @@ where GH: GetConnectedComponentSizes
         scores: &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError> 
     {
+        if dst_distance - src_distance != 1.0 {
+            return Err(BetweennessCentralityError::DataMismatch {
+                msg: format!("expected consecutive BFS layers for {src} and {dst}"),
+            });
+        }
+
+        let attachment_count = if self.tmp_conn_vertex_map.has_mapping_for_node(source) {
+            if !self.tmp_subgraph_map.has_mapping_for_node(source) {
+                return Err(BetweennessCentralityError::no_key(source.val()));
+            }
+            Some(i32::try_from(self.tmp_subgraph_map.subgraph_for_node(source).num_nodes())?)
+        } else {
+            None
+        };
+
         self.muc_fast_subgraph.maybe_update_all_sigmas_and_do_new(
             v_n,
             source,
@@ -893,10 +858,7 @@ where GH: GetConnectedComponentSizes
             );
         }
 
-        if self.tmp_conn_vertex_map.has_mapping_for_node(source) {
-
-            let vg_s: i32 = self.tmp_subgraph_map.subgraph_for_node(source).num_nodes().try_into()?;
-
+        if let Some(vg_s) = attachment_count {
             let new_v_n: NodeId = self.muc_fast_subgraph.label_map_inout(v_n);
 
             scores.set_score_for_node(
@@ -924,6 +886,11 @@ where GH: GetConnectedComponentSizes
         scores: &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError> 
     {
+        let (src, dst, src_distance, dst_distance) = if src_distance <= dst_distance {
+            (src, dst, src_distance, dst_distance)
+        } else {
+            (dst, src, dst_distance, src_distance)
+        };
         let mut stack: Stack<NodeId> = default!();
 
         self.muc_fast_subgraph.init_iteration1(source);
@@ -934,6 +901,7 @@ where GH: GetConnectedComponentSizes
             dst
         )?;
 
+        let mut updated_scores = scores.clone();
         while let Some(v_n) = stack.pop() {
 
             self.iteration_1_process(
@@ -943,10 +911,11 @@ where GH: GetConnectedComponentSizes
                 dst,
                 src_distance,
                 dst_distance,
-                scores
+                &mut updated_scores
             )?;
         }
 
+        *scores = updated_scores;
         Ok(())
     }
     
@@ -970,8 +939,6 @@ where GH: GetConnectedComponentSizes
             src_distance, 
             dst_distance, 
             scores
-        );
-
-        Ok(())
+        )
     }
 }

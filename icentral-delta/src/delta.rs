@@ -1,6 +1,13 @@
 // ---------------- [ File: icentral-delta/src/delta.rs ]
 crate::ix!();
 
+use icentral_bbfs::bbfs;
+use icentral_component::Component;
+use icentral_partial_bbfs::partial_bbfs_addition;
+use icentral_rbfs::{rbfs, RbfsOperation};
+use icentral_workspace::ICentralWorkspace;
+use std::time::Instant;
+
 pub trait FindEdgeBccWithDelta<GH> {
 
     fn find_edge_bcc_with_delta_step(&mut self, 
@@ -108,195 +115,106 @@ where GH: ResetWith<GH>
         &mut self.bcc_subgraph
     }
     
-    //////////////////////////////////////////////////
-    //IMP:: FOR NOW THIS GUY DOESN'T USE fast_subgraph
-    //////////////////////////////////////////////////
+    /// Apply the score delta for an edge in the prepared post-insertion block.
     pub fn compute_bc(
-        &mut self, 
+        &mut self,
         scores: &mut BetweennessScores,
         src: NodeId,
-        dst: NodeId)
-    -> Result<(),BetweennessCentralityError> 
-    {
-        // scores will have for each vertex in the
-        // muc it's betweenness centrality
-        //
-        self.bcc_subgraph.remove_edge(&Edge::new(src,dst));
-
-        let src_distances = self.bcc_subgraph.find_single_source_shortest_paths(src)?;
-        let dst_distances = self.bcc_subgraph.find_single_source_shortest_paths(dst)?;
-
-        struct IterationJob {
-            s:     NodeId, 
-            src:   NodeId,
-            dst:   NodeId,
-            src_distance: f64, 
-            dst_distance: f64,
-        }
-
-        let mut jobs = vec![];
-
-        // this must be commented in general.. if
-        // it's there it makes scores contain
-        // deltas
-        //
-        // bcc_subgraph.i_fill_map<double>(scores, 0);
-        //
-        for s in self.bcc_subgraph.mapped_nodes() {
-
-            if src_distances.distance(s) != dst_distances.distance(s) {
-
-                jobs.push(
-                    IterationJob {
-                        s,
-                        src,
-                        dst,
-                        src_distance: src_distances.distance(s),
-                        dst_distance: dst_distances.distance(s),
-                    }
-                );
-            }
-        }
-
-        for job in jobs {
-
-            self.iteration(
-                job.s,
-                job.src,
-                job.dst,
-                job.src_distance,
-                job.dst_distance,
-                scores
-            );
-        }
-
-        self.bcc_subgraph.insert_edge(
-            &Edge::new(src,dst)
-        );
-
-        Ok(())
-    }
-
-    fn build_counts(&mut self, 
-        scores:      &mut BetweennessScores,
-        max_iter_d1: usize,
-        max_iter_d2: usize,
-        src:         NodeId, 
-        dst:         NodeId, 
-        src_distances:   &DistanceMap, 
-        dst_distances:   &DistanceMap) 
-    -> (Vec<i32>, Vec<Duration>) 
-    {
-        let mut tm: Timer = Timer::default();
-
-        let mut cnt_arr: Vec<i32>      = vec!{0,0,0};
-        let mut tot_arr: Vec<Duration> = vec![Duration::default(); 3];
-
-        for i in 0..self.bcc_fast_subgraph.num_nodes() {
-
-            let s: NodeId = i.try_into().unwrap();
-
-            let diff: f64 = src_distances.distance(s) - dst_distances.distance(s);
-
-            let abs_diff: f64 = diff.abs();
-
-            tm.start();
-
-            if src_distances.distance(s) != dst_distances.distance(s) {
-
-                self.iteration(
-                    s, 
-                    src, 
-                    dst, 
-                    src_distances.distance(s), 
-                    dst_distances.distance(s), 
-                    scores
-                );
-            }
-
-            tm.stop();
-
-            match abs_diff {
-                0.0  => {
-                    cnt_arr[0] += 1;
-                    tot_arr[0] += tm.interval();
-                },
-
-                1.0  => {
-                    cnt_arr[1] += 1;
-                    tot_arr[1] += tm.interval();
-                },
-
-                _  => {
-                    cnt_arr[2] += 1;
-                    tot_arr[2] += tm.interval();
-                },
-            }
-
-            let eps = 0.001;
-
-            let stop1: bool = (tot_arr[1].as_secs_f64() - max_iter_d1 as f64) < eps;
-            let stop2: bool = (tot_arr[2].as_secs_f64() - max_iter_d2 as f64) < eps;
-
-            if stop1 && stop2 {
-                break;
-            }
-        }
-
-        (cnt_arr,tot_arr)
-    }
-    
-    pub fn compute_bc_exp(&mut self, 
-        scores:      &mut BetweennessScores,
-        mut src:     NodeId,
-        mut dst:     NodeId,
-        bcc_stat:    &mut BiconnectedComponentsStat,
-        max_iter_d1: Option<usize>,
-        max_iter_d2: Option<usize>)  
-    -> Result<(),BetweennessCentralityError>
-    {
-        let max_iter_d1: usize = max_iter_d1.unwrap_or(usize::MAX);
-        let max_iter_d2: usize = max_iter_d2.unwrap_or(usize::MAX);
-
-        src = self.bcc_fast_subgraph.label_map_outin(src);
-        dst = self.bcc_fast_subgraph.label_map_outin(dst);
-
-        let mut tm: Timer = Timer::default();
-
-        // scores will have for each vertex in the
-        // muc it's betweenness centrality
-        //
-        self.bcc_fast_subgraph.remove_edge_between_nodes(src, dst);
-
-        tm.start();
-
-        let src_distances = self.bcc_fast_subgraph.find_single_source_shortest_paths(src)?;
-        let dst_distances = self.bcc_fast_subgraph.find_single_source_shortest_paths(dst)?;
-
-        tm.stop();
-
-        bcc_stat.single_source_shortest_paths_tm = tm.interval();
-        
-        // this must be commented in general.. if
-        // it's there it makes scores contain
-        // deltas
-        //
-        // bcc_subgraph.i_fill_map<double>(scores, 0);
-
-        let (cnt_arr,tot_arr) = self.build_counts(
+        dst: NodeId,
+    ) -> Result<(), BetweennessCentralityError> {
+        self.compute_bc_maxiter_exp(
             scores,
-            max_iter_d1,
-            max_iter_d2,
             src,
             dst,
-            &src_distances,
-            &dst_distances
-        );
+            &mut BiconnectedComponentsStat::default(),
+            None,
+            None,
+        )
+    }
 
-        self.bcc_fast_subgraph.insert_edge_between_nodes(src, dst);
+    /// Apply the source subtotal within the supplied per-class budgets in seconds.
+    pub fn compute_bc_exp(
+        &mut self,
+        scores: &mut BetweennessScores,
+        src: NodeId,
+        dst: NodeId,
+        bcc_stat: &mut BiconnectedComponentsStat,
+        max_iter_d1: Option<usize>,
+        max_iter_d2: Option<usize>,
+    ) -> Result<(), BetweennessCentralityError> {
+        let budgets = [None, max_iter_d1, max_iter_d2]
+            .map(|limit| limit.map(|secs| Duration::from_secs(secs as u64)));
+        self.apply_insertion(scores, Edge::new(src, dst), bcc_stat, [None; 3], budgets)
+    }
 
-        bcc_stat.update(&cnt_arr,&tot_arr);
+    fn apply_insertion(
+        &mut self,
+        scores: &mut BetweennessScores,
+        edge: Edge,
+        bcc_stat: &mut BiconnectedComponentsStat,
+        limits: [Option<usize>; 3],
+        budgets: [Option<Duration>; 3],
+    ) -> Result<(), BetweennessCentralityError> {
+        if !self.bcc_subgraph.has_edge(&edge) && !self.bcc_subgraph.has_edge(&edge.reversed()) {
+            return Err(BetweennessCentralityError::DataMismatch {
+                msg: format!("inserted edge {edge:?} is missing from the block"),
+            });
+        }
+        self.bcc_fast_subgraph_reset_with_graphhash();
 
+        // The block remains the post-insertion graph. The workspace computes
+        // the new DAG through a virtual edge on the pre-insertion snapshot.
+        self.bcc_subgraph.remove_edge(&edge)?;
+        let mut component = Component::new_biconnected("incremental block");
+        component.reset_subgraph_with(&mut self.bcc_subgraph);
+        self.bcc_subgraph.insert_edge(&edge)?;
+
+        for (local, sizes) in self.delta_articulation_point_map.iter() {
+            let original = self.bcc_fast_subgraph.label_map_inout(local);
+            component.map_articulation_point(component.label_map_outin(original), sizes);
+        }
+        let edge = Edge::new(component.label_map_outin(edge.src), component.label_map_outin(edge.dst));
+        let start = Instant::now();
+        let (src_distances, dst_distances) = component.create_distance_maps(&edge)?;
+        bcc_stat.single_source_shortest_paths_tm = start.elapsed();
+
+        let n = component.num_nodes();
+        let mut amounts = BetweennessScores::new(n, "incremental block delta");
+        let mut workspace = ICentralWorkspace::new_init_all(n, "incremental block traversal");
+        let mut counts = [0; 3];
+        let mut elapsed = [Duration::ZERO; 3];
+        for source in NodeIdRange::new(0, n) {
+            let distance_a = src_distances.distance(source);
+            let distance_b = dst_distances.distance(source);
+            let class = if distance_a == distance_b {
+                0
+            } else if (distance_a - distance_b).abs() == 1.0 {
+                1
+            } else {
+                2
+            };
+            if class == 0 {
+                counts[0] += 1;
+                continue;
+            }
+            if limits[class].is_some_and(|max| counts[class] as usize >= max)
+                || budgets[class].is_some_and(|budget| elapsed[class] >= budget)
+            {
+                continue;
+            }
+            let start = Instant::now();
+            workspace.init_all(n);
+            bbfs(None, &mut workspace, &component, source)?;
+            rbfs(&mut amounts, &component, source, &mut workspace, Some(RbfsOperation::Subtraction))?;
+            partial_bbfs_addition(&mut workspace, &component, source, edge)?;
+            rbfs(&mut amounts, &component, source, &mut workspace, Some(RbfsOperation::Addition))?;
+            elapsed[class] += start.elapsed();
+            counts[class] += 1;
+        }
+        for local in NodeIdRange::new(0, n) {
+            scores.increase_score_for_node(component.label_map_inout(local), amounts.score_for_node(local));
+        }
+        bcc_stat.update(&counts.to_vec(), &elapsed.to_vec());
         Ok(())
     }
 
@@ -309,7 +227,8 @@ where GH: ResetWith<GH>
         src:           NodeId, 
         dst:           NodeId, 
         src_distances: &DistanceMap, 
-        dst_distances: &DistanceMap) 
+        dst_distances: &DistanceMap)
+    -> Result<(), BetweennessCentralityError>
     {
         let mut tm: Timer = Timer::default();
 
@@ -328,10 +247,10 @@ where GH: ResetWith<GH>
                 s, 
                 src, 
                 dst, 
-                src_distances.distance(s), 
-                dst_distances.distance(s), 
+                src_distances.try_distance(s).ok_or_else(|| BCError::no_key(s.val()))?,
+                dst_distances.try_distance(s).ok_or_else(|| BCError::no_key(s.val()))?,
                 scores
-            );
+            )?;
 
             tm.stop();
 
@@ -339,6 +258,7 @@ where GH: ResetWith<GH>
 
             tot_arr[1] += tm.interval();
         }
+        Ok(())
     }
 
     pub fn do_d2_iter(&mut self, 
@@ -350,7 +270,8 @@ where GH: ResetWith<GH>
         src:         NodeId, 
         dst:         NodeId, 
         src_distances:   &DistanceMap, 
-        dst_distances:   &DistanceMap) 
+        dst_distances:   &DistanceMap)
+    -> Result<(), BetweennessCentralityError>
     {
         let mut tm: Timer = Timer::default();
 
@@ -369,10 +290,10 @@ where GH: ResetWith<GH>
                 s, 
                 src, 
                 dst, 
-                src_distances.distance(s), 
-                dst_distances.distance(s), 
+                src_distances.try_distance(s).ok_or_else(|| BCError::no_key(s.val()))?,
+                dst_distances.try_distance(s).ok_or_else(|| BCError::no_key(s.val()))?,
                 scores
-            );
+            )?;
 
             tm.stop();
 
@@ -380,8 +301,11 @@ where GH: ResetWith<GH>
 
             tot_arr[2] += tm.interval();
         }
+        Ok(())
     }
     
+    /// Classification does no scoring work. Keep the elapsed-time argument for
+    /// callers sharing the iteration counters, and leave their totals untouched.
     pub fn build_arrays(
         &self, 
         src_distances: &DistanceMap,
@@ -389,11 +313,11 @@ where GH: ResetWith<GH>
         d1_s_vec:  &mut Vec<NodeId>,
         d2_s_vec:  &mut Vec<NodeId>,
         cnt_arr:   &mut Vec<i32>,
-        tot_arr:   &mut Vec<Duration>)
+        _:         &mut Vec<Duration>)
     {
         for i in 0..self.bcc_fast_subgraph.num_nodes() {
 
-            let s: NodeId = i.try_into().unwrap();
+            let s = NodeId::from(i);
 
             let diff: f64 = src_distances.distance(s) - dst_distances.distance(s);
 
@@ -415,86 +339,25 @@ where GH: ResetWith<GH>
         }
     }
 
-    pub fn compute_bc_maxiter_exp(&mut self, 
-        scores:      &mut BetweennessScores,
-        mut src:     NodeId,
-        mut dst:     NodeId,
-        bcc_stat:    &mut BiconnectedComponentsStat,
+    /// Apply the score subtotal from up to the requested number of sources per class.
+    pub fn compute_bc_maxiter_exp(
+        &mut self,
+        scores: &mut BetweennessScores,
+        src: NodeId,
+        dst: NodeId,
+        bcc_stat: &mut BiconnectedComponentsStat,
         max_iter_d1: Option<usize>,
-        max_iter_d2: Option<usize>) 
-    -> Result<(),BetweennessCentralityError>
-    {
-        src = self.bcc_fast_subgraph.label_map_outin(src);
-        dst = self.bcc_fast_subgraph.label_map_outin(dst);
-
-        let mut tm: Timer = Timer::default();
-
-        // scores will have for each vertex in the
-        // muc it's betweenness centrality
-        //
-        self.bcc_fast_subgraph.remove_edge_between_nodes(src, dst);
-
-        tm.start();
-
-        let src_distances = self.bcc_fast_subgraph.find_single_source_shortest_paths(src)?;
-        let dst_distances = self.bcc_fast_subgraph.find_single_source_shortest_paths(dst)?;
-
-        tm.stop();
-
-        bcc_stat.single_source_shortest_paths_tm = tm.interval();
-
-        // this must be commented in general.. if
-        // it's there it makes scores contain
-        // deltas
-        //
-        // bcc_subgraph.i_fill_map<double>(scores, 0);
-        //
-        let mut d1_s_vec: Vec<NodeId> = vec![];
-        let mut d2_s_vec: Vec<NodeId> = vec![];
-
-        let mut cnt_arr: Vec<i32>      = vec!{0,0,0};
-        let mut tot_arr: Vec<Duration> = vec![Duration::from_secs(0); 3];
-
-        self.build_arrays(
-            &src_distances,
-            &dst_distances,
-            &mut d1_s_vec, 
-            &mut d2_s_vec, 
-            &mut cnt_arr, 
-            &mut tot_arr
-        );
-
-        self.do_d1_iter(
+        max_iter_d2: Option<usize>,
+    ) -> Result<(), BetweennessCentralityError> {
+        self.apply_insertion(
             scores,
-            max_iter_d1,
-            &d1_s_vec,
-            &mut cnt_arr,
-            &mut tot_arr,
-            src,
-            dst,
-            &src_distances,
-            &dst_distances,
-        );
-
-        self.do_d2_iter(
-            scores,
-            max_iter_d2,
-            &d2_s_vec,
-            &mut cnt_arr,
-            &mut tot_arr,
-            src,
-            dst,
-            &src_distances,
-            &dst_distances,
-        );
-
-        self.bcc_fast_subgraph.insert_edge_between_nodes(src, dst);
-
-        bcc_stat.update(&cnt_arr,&tot_arr);
-
-        Ok(())
+            Edge::new(src, dst),
+            bcc_stat,
+            [None, max_iter_d1, max_iter_d2],
+            [None; 3],
+        )
     }
-    
+
     pub fn iteration(&mut self, 
         source:    NodeId,
         mut src:   NodeId,
@@ -502,6 +365,7 @@ where GH: ResetWith<GH>
         mut src_distance: f64,
         mut dst_distance: f64,
         scores:    &mut BetweennessScores)
+    -> Result<(), BetweennessCentralityError>
     {
         make_sure_src_is_the_closer_to_source_node(
             &mut src, 
@@ -511,31 +375,24 @@ where GH: ResetWith<GH>
         );
 
         match dst_distance - src_distance {
+            0.0 => self.validate_iteration_nodes(source, src, dst),
+            1.0 => self.iteration_1(source, src, dst, scores),
+            _ => self.iteration_2(source, src, dst, scores),
+        }
+    }
 
-            1.0 => {
-
-                // dbg_iteration(s, src, dst, src_distance, dst_distance, scores);
-                self.iteration_1(
-                    source, 
-                    src,
-                    dst,
-                    scores
-                );
-
-                // i_iteration_2(s, edge, src_distance, dst_distance, scores);
-            }
-
-            _ => {
-
-                // dbg_iteration(s, edge, src_distance, dst_distance, scores);
-                self.iteration_2(
-                    source, 
-                    src,
-                    dst,
-                    scores
-                );
+    fn validate_iteration_nodes(
+        &self,
+        source: NodeId,
+        src: NodeId,
+        dst: NodeId,
+    ) -> Result<(), BetweennessCentralityError> {
+        for node in [source, src, dst] {
+            if node.val() >= self.bcc_fast_subgraph.num_nodes() {
+                return Err(BCError::no_key(node.val()));
             }
         }
+        Ok(())
     }
 
     pub fn compute_path_cnt_ratio(&self, 
@@ -779,6 +636,7 @@ where GH: ResetWith<GH>
         scores: &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError> 
     {
+        self.validate_iteration_nodes(source, src, dst)?;
         let mut stack: Stack<NodeId> = default!();
 
         self.bcc_fast_subgraph.init_iteration1(source);
@@ -787,7 +645,7 @@ where GH: ResetWith<GH>
 
         while let Some(v_n) = stack.pop() {
 
-            self.maybe_update_all_sigmas(source,v_n);
+            self.maybe_update_all_sigmas(source,v_n)?;
 
             let parents = self.bcc_fast_subgraph.parents_for_node(v_n);
 
@@ -851,29 +709,22 @@ where GH: ResetWith<GH>
         }
     }
 
+    /// Both reverse passes use the current fast graph. Scores are finalized
+    /// once per vertex by update_scores2/3, never once per incoming edge.
     pub fn update_parent_maps2(
-        &mut self, 
-        source: NodeId, 
-        v_p:    NodeId, 
-        v_n:    NodeId, 
-        scores: &mut BetweennessScores)
-    {
-        let sp_sn = self.bcc_fast_subgraph.path_count_ratio(v_p, v_n);
-
-        self.bcc_fast_subgraph.increment_pair_dependency_for_node(
-            v_p,
-            sp_sn * (1.0 + self.bcc_fast_subgraph.pair_dependency_for_node(v_n))
-        );
-
+        &mut self,
+        source: NodeId,
+        v_p: NodeId,
+        v_n: NodeId,
+        _: &mut BetweennessScores,
+    ) {
+        let ratio = self.bcc_fast_subgraph.path_count_ratio(v_p, v_n);
+        let dependency = self.bcc_fast_subgraph.pair_dependency_for_node(v_n);
+        self.bcc_fast_subgraph
+            .increment_pair_dependency_for_node(v_p, ratio * (1.0 + dependency));
         if self.has_delta_articulation_point(source) {
-
-            self.bcc_fast_subgraph.increment_sigma_value_for_node(
-                v_p, 
-                self.bcc_fast_subgraph.sigma_value_for_node(v_n) * sp_sn
-            );
-
-            //    node_id_t new_v_p = self.bcc_fast_subgraph.label_map_inout_label_map[v_p];
-            //    scores.score_for_node(&new_v_p) = scores.score_for_node(&new_v_p) - self.bcc_fast_subgraph.sigma_value_for_node(&v_n)*sp_sn/2.0;
+            let sigma = self.bcc_fast_subgraph.sigma_value_for_node(v_n);
+            self.bcc_fast_subgraph.increment_sigma_value_for_node(v_p, sigma * ratio);
         }
     }
 
@@ -884,18 +735,7 @@ where GH: ResetWith<GH>
         scores: &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError>
     {
-        /*
-         | steps:
-         | 1. do the reverse BFS and subtract the olds
-         | 2. compute the new counts
-         | 3. fix the order of stack 
-         | 4. add the new increments
-         */
-        for i in (0..=stack.len() - 1).rev() {
-
-            // RBFS to subtract old pair dependency
-            let v_n: NodeId = stack[i];;
-
+        for &v_n in stack.iter().rev() {
             self.update_all_sigmas(source,v_n);
 
             let parents = self.bcc_fast_subgraph.parents_for_node(v_n);
@@ -962,29 +802,7 @@ where GH: ResetWith<GH>
 
     pub fn iteration2_adjust_stack(&self, stack: &mut Vec<NodeId>)
     {
-        // fix order of stack 
-        // IMP::THIS CAN BE MADE much BETTER!
-        // HEAP FOR EXAMPLE
-        // EVEN THE SWAPPING CAN BE DONE MORE EFFICIENTLY
-        // for now it's not a bottleneck
-        for i in 1..stack.len() {
-
-            if self.bcc_fast_subgraph.distance(stack[i - 1]) > self.bcc_fast_subgraph.distance(stack[i]) {
-
-                let mut j: usize = i;
-
-                while self.bcc_fast_subgraph.distance(stack[j - 1]) > self.bcc_fast_subgraph.distance(stack[j]) {
-
-                    let tmp: NodeId = stack[j - 1];
-
-                    stack[j - 1] = stack[j];
-
-                    stack[j] = tmp;
-
-                    j -= 1;
-                }
-            }
-        }
+        self.bcc_fast_subgraph.adjust_stack(stack);
     }
 
     pub fn iteration2_resize_pair_dependencies_and_sigma(&mut self) {
@@ -1025,20 +843,7 @@ where GH: ResetWith<GH>
         v_n:    NodeId, 
         scores: &mut BetweennessScores)
     {
-        let sp_sn = self.compute_path_cnt_ratio(v_p,v_n);
-
-        self.insert_pairwise_balanced(v_p,v_n,sp_sn);
-
-        if self.has_delta_articulation_point(source) {
-
-            self.bcc_fast_subgraph.increment_sigma_value_for_node(
-                v_p, 
-                self.bcc_fast_subgraph.sigma_value_for_node(v_n) * sp_sn
-            );
-
-            //   node_id_t new_v_p = self.bcc_fast_subgraph.label_map_inout_label_map[v_p];
-            //   scores.score_for_node(&new_v_p) = scores.score_for_node(&new_v_p) + self.bcc_fast_subgraph.sigma_value_for_node(&v_n)*sp_sn/2.0;
-        }
+        self.update_parent_maps2(source, v_p, v_n, scores);
     }
 
     pub fn update_scores3(
@@ -1051,7 +856,7 @@ where GH: ResetWith<GH>
 
             let new_v_n: NodeId = self.bcc_fast_subgraph.label_map_inout(v_n);
 
-            let new_val = scores.score_for_node(new_v_n) + self.bcc_fast_subgraph.new_pair_dependencies_pair_dependency_for_node(v_n) / 2.0;
+            let new_val = scores.score_for_node(new_v_n) + self.bcc_fast_subgraph.pair_dependency_for_node(v_n) / 2.0;
 
             scores.set_score_for_node(
                 new_v_n, 
@@ -1081,29 +886,21 @@ where GH: ResetWith<GH>
         &mut self,
         stack:  &Vec<NodeId>,
         source: NodeId,
-        scores: &mut BetweennessScores) 
+        scores: &mut BetweennessScores)
+    -> Result<(), BetweennessCentralityError>
     {
         // RBFS to add the new pair dependencies
-        for i in (0..=stack.len() - 1).rev() {
+        for &v_n in stack.iter().rev() {
+            self.maybe_update_all_sigmas2(source, v_n)?;
 
-            let v_n: NodeId = stack[i];
-
-            self.maybe_update_all_sigmas2(source, v_n);
-
-            for i in 0..self.bcc_fast_subgraph.parents_for_node(v_n).len() {
-
-                let v_p: NodeId = self.bcc_fast_subgraph.parents_for_node(v_n)[i];
-
-                self.update_parent_maps3(
-                    source, 
-                    v_p, 
-                    v_n, 
-                    scores
-                );
+            let parents = self.bcc_fast_subgraph.parents_for_node(v_n);
+            for &v_p in parents.iter() {
+                self.update_parent_maps3(source, v_p, v_n, scores);
             }
 
             self.update_scores3(source, v_n, scores);
         }
+        Ok(())
     }
 
     // |src_distance-dst_distance| >= 2 (the difficult case)
@@ -1115,6 +912,7 @@ where GH: ResetWith<GH>
         scores: &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError> 
     {
+        self.validate_iteration_nodes(s, src, dst)?;
         self.iteration2_init_fast_subgraph(s);
 
         let mut stack: Vec<NodeId> = self.iteration2_build_stack(s)?;
@@ -1125,7 +923,7 @@ where GH: ResetWith<GH>
 
         self.update_fast_subgraph(src,dst);
 
-        self.bcc_fast_subgraph.iteration2_step3();
+        self.bcc_fast_subgraph.iteration2_step3()?;
 
         self.iteration2_adjust_stack(&mut stack);
 
@@ -1133,9 +931,7 @@ where GH: ResetWith<GH>
 
         self.iteration2_resize_pair_dependencies_and_sigma();
 
-        self.iteration2_rbfs_to_add_the_new_pair_dependencies(&stack, s, scores);
-
-        Ok(())
+        self.iteration2_rbfs_to_add_the_new_pair_dependencies(&stack, s, scores)
     }
 
     pub fn maybe_insert_into_sigmas(
@@ -1164,6 +960,10 @@ where GH: ResetWith<GH>
         scores:       &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError> 
     {
+        trace!(
+            "reverse BFS from {source}, node {v_n} of {} reached, edge ({src}, {dst}), distances ({src_distance}, {dst_distance})",
+            v_s.len()
+        );
         let parents = self.bcc_subgraph_parents_for_node(v_n);
 
         for &v_p in parents.iter() {
@@ -1248,10 +1048,7 @@ where GH: ResetWith<GH>
         scores:       &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError> 
     {
-        for idx in (0..=v_s.len() - 1).rev() {
-
-            let v_n: NodeId = v_s[idx];
-
+        for &v_n in v_s.iter().rev() {
             self.rbfs_to_subtract_old_pair_dependency_step(
                 v_n,
                 v_s, 
@@ -1276,87 +1073,46 @@ where GH: ResetWith<GH>
         scores:       &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError> 
     {
-        let mut v_s: Vec<NodeId> = vec![];
+        let edge = Edge::new(src, dst);
+        if src == dst || self.bcc_subgraph.has_edge(&edge) || self.bcc_subgraph.has_edge(&edge.reversed()) {
+            return Ok(());
+        }
+        let nodes = self.bcc_subgraph.nodeid_range();
+        for v in [source, src, dst] {
+            if !nodes.contains(&v) {
+                return Err(BCError::no_key(v.val()));
+            }
+        }
+        for &v in &nodes {
+            if !scores.contains_node(v) {
+                return Err(BCError::no_key(v.val()));
+            }
+        }
 
-        self.bcc_subgraph_init_dbg_iteration(source);
-
-        self.bcc_subgraph_dbg_iteration_step(&mut v_s)?;
-
-        self.rbfs_to_subtract_old_pair_dependency(
-            &v_s, 
-            source, 
-            src, 
-            dst, 
-            src_distance, 
-            dst_distance, 
-            scores
-        )?;
-
-        self.bcc_subgraph_insert_edge(&Edge::new(src, dst));
-
-        self.bcc_subgraph_init_dbg_iteration(source);
-
-        v_s.clear();
-
-        self.bcc_subgraph_dbg_iteration_step(&mut v_s)?;
-
-        self.rbfs_to_subtract_old_pair_dependency(
-            &v_s, 
-            source, 
-            src, 
-            dst, 
-            src_distance, 
-            dst_distance, 
-            scores)?;
-
-        self.bcc_subgraph_remove_edge(&Edge::new(src, dst));
-
+        // The reference traversal produces a negative contribution. Compute
+        // both snapshots separately so a failed traversal cannot alter scores.
+        let negative_contribution = |block: &mut Self| {
+            let mut stack = Vec::new();
+            let mut contribution = BetweennessScores::new_from_nodeids(nodes.clone(), "debug contribution");
+            block.bcc_subgraph_init_dbg_iteration(source);
+            block.bcc_subgraph_dbg_iteration_step(&mut stack)?;
+            block.rbfs_to_subtract_old_pair_dependency(
+                &stack, source, src, dst, src_distance, dst_distance, &mut contribution,
+            )?;
+            Ok::<_, BetweennessCentralityError>(contribution)
+        };
+        let before = negative_contribution(self)?;
+        self.bcc_subgraph_insert_edge(&edge)?;
+        let after = negative_contribution(self);
+        self.bcc_subgraph_remove_edge(&edge)?;
+        let after = after?;
+        for v in nodes {
+            scores.increase_score_for_node(v, before.score_for_node(v) - after.score_for_node(v));
+        }
         Ok(())
     }
 
     pub fn iteration2_debug_step(&self) {
-
-        //DBG
-        //        printf("===========================Source: %d", source);
-        //        for(tr1_map_t<int>::iterator it = self.bcc_fast_subgraph.path_counts.begin();
-        //                it != self.bcc_fast_subgraph.path_counts.end();
-        //                ++it) {
-        //            printf("cnt[%d]: %d           ", it->first, it->second);
-        //            printf("# parents: %d", self.bcc_fast_subgraph.parents[it->first].len());
-        //        }
-        /////        
-        //DBG
-        //        printf("========================Source: %d", source);
-        //        for(int i = stack.len()-1; i >= 0; --i) {
-        //            printf("%d", stack[i]);
-        //        }
-        //////
-
-        //DBG print all:
-        //        printf("===========================Source: %d", source);
-        //        for(tr1_map_t<int>::iterator it = self.bcc_fast_subgraph.path_counts.begin();
-        //                it != self.bcc_fast_subgraph.path_counts.end();
-        //                ++it) {
-        //            printf("cnt[%d]: %d", it->first, it->second);
-        //            for(int i = 0; i < self.bcc_fast_subgraph.parents[it->first].len(); ++i) {
-        //                printf("        self.bcc_fast_subgraph.parents[%d][%d]: %d", it->first, i, self.bcc_fast_subgraph.parents[it->first][i]);
-        //            }
-        //        }
-        //        printf("stack:  ");
-        //        for(int i = stack.len()-1; i >= 0; --i) {
-        //            printf("%d  ", stack[i]);
-        //        }
-        //        printf("");
-        ///////////
-
-        //DBG
-        //        printf("===========================Source: %d", source);
-        //        for(tr1_map_t<double>::iterator it = self.bcc_fast_subgraph.pair_dependencies.begin();
-        //                it != self.bcc_fast_subgraph.pair_dependencies.end();
-        //                ++it) {
-        //            printf("pd[%d]: %f           ", it->first, it->second);
-        //            printf("# parents: %d", self.bcc_fast_subgraph.parents[it->first].len());
-        //        }
-        //////
+        trace!("updated iteration 2 shortest paths: {:?}", self.bcc_fast_subgraph);
     }
 }

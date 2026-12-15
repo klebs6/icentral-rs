@@ -58,7 +58,7 @@ fn edge_bcc_dfs_visitor_step_tree_edge<'a,G: GetNeighborsForNode>(
     *tree_edge_cnt += 1;
 
     // f() starts
-    edge_bcc_dfs_visitor(graph, v, ctx);
+    edge_bcc_dfs_visitor(graph, v, ctx)?;
 
     // g() starts
     ctx.low_vec.set_distance_for_node(
@@ -82,13 +82,10 @@ fn edge_bcc_dfs_visitor_step_tree_edge<'a,G: GetNeighborsForNode>(
         // u is an articulation point,
         // ready to output a bcc
         //
-        let last_edge = Edge::new(u,v);;
-
-        let mut e: Edge = Edge::default();
+        let last_edge = Edge::new(u,v);
 
         while let Some(edge) = ctx.edge_stack.pop() {
-
-            if e == last_edge {
+            if edge == last_edge {
                 break;
             }
         }

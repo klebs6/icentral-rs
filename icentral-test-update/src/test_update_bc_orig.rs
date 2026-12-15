@@ -1,61 +1,41 @@
 // ---------------- [ File: icentral-test-update/src/test_update_bc_orig.rs ]
 crate::ix!();
-   
 
-#[test] fn test_update_bc_orig() -> Result<(),BetweennessCentralityError> {
+#[test]
+fn biconnected_update_writes_back_to_original_vertex_ids(
+) -> Result<(), icentral_errors::BetweennessCentralityError> {
+    use icentral_component::CompType;
+    use icentral_edge::Edge;
+    use icentral_edges::InsertEdge;
+    use icentral_graph::Graph;
+    use icentral_graph_hash::GraphHash;
+    use icentral_nodeid::NodeId;
+    use icentral_operation::Operation;
+    use icentral_operation_update::update_bc;
+    use icentral_scores::BetweennessScores;
+    use renew_traits::CreateNamedEmpty;
 
-    setup_test_logger![];
-    
-    tracing::info!("Testing [Update_BC] ... ");
-
-    let mut start = Instant::now();
-
-    //let mut graph = Graph::from_filename("icentral/Erdos02.lcc.net");
-    let mut graph = Graph::from(GraphMock::Paper);
-
-    let mut e: Edge = Edge::new_with_ids(100,3455);
-
-    // fill_test_graph(graph);
-    e = *graph.edges().iter().nth(0).unwrap();
-
-    graph.remove_edge(&e);
-
-    // printf("(%d, %d)", e.first, e.second);
-    let mut scores = fast_brandes_bc(&graph)?;
-
-    update_bc(
-        &mut scores, 
-        &mut graph, 
-        CompType::BiconnectedComponent, 
-        e, 
-        None, 
-        None
-    );
-
-    graph.insert_edge(&e);
-
-    let ref_scores = brandes_bc(&mut graph, None)?;
-
-    for node in scores.nodeid_range() {
-
-        if (scores.score_for_node(node) - ref_scores.score_for_node(node)).abs() > EPS.into() {
-
-            let msg = format!{
-                "({}) -- [{}]  [{}]", 
-                node, 
-                scores.score_for_node(node), 
-                ref_scores.score_for_node(node)
-            };
-
-            return Err(BCError::DataMismatch { msg  });
-        }
-
-        // printf("(%d) -- [%f]  [%f]", node, scores.score_for_node(&node), ref_scores.score_for_node(&node));
+    let mut graph = Graph::<GraphHash>::empty("path with two outside branches");
+    let mut scores = BetweennessScores::new(5, "initial path scores");
+    for (u, v) in [(0, 1), (1, 2), (2, 3), (3, 4)] {
+        graph.insert_edge(&Edge::new_with_ids(u, v))?;
+    }
+    for (i, score) in [0.0, 3.0, 4.0, 3.0, 0.0].into_iter().enumerate() {
+        scores.set_score_for_node(NodeId::from(i), score);
     }
 
-    let elapsed = Instant::now() - start;
+    update_bc(
+        &mut scores,
+        &mut graph,
+        CompType::BiconnectedComponent,
+        Edge::new_with_ids(1, 3),
+        Some(1),
+        Some(Operation::Insertion),
+    )?;
 
-    info!("elapsed: {:?}", elapsed);
-
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|i| scores.score_for_node(NodeId::from(i))),
+        [0.0, 3.0, 0.0, 3.0, 0.0]
+    );
     Ok(())
 }

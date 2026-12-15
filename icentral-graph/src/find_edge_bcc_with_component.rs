@@ -1,137 +1,126 @@
 // ---------------- [ File: icentral-graph/src/find_edge_bcc_with_component.rs ]
 crate::ix!();
 
-impl<GH> FindEdgeBccWithComponent<GH> for Graph<GH> 
-where GH
-: HasEdge 
-+ ConnectedComponentSize 
-+ RemoveEdge
-+ CreateNamedEmpty
-+ MappedNodes
-+ NumNodes
-+ Named
-+ GetNeighborsForNode
-+ GetNodeIdRange
-+ GetEdges
-+ BccGraphHashInterface
+impl<GH> Graph<GH>
+where
+    GH: BccGraphHashInterface + GetNodeIdRange + GetNeighborsForNode + RemoveEdge,
 {
-    /// the node is an articulation point and it
-    /// belongs to the bcc of interest, so it must
-    /// be added to the art point of this bcc
-    /// along with the sizes of the subgraphs it
-    /// connects the bcc to
-    ///
-    fn find_edge_bcc_with_component_step(
-        &mut self, 
-        gh:        &GH,
-        v:         NodeId,
+    /// Read the block from the topology containing the edited edge.
+    /// For insertion, remove the edge only from the component passed to the scorer.
+    pub fn prepare_edge_bcc(
+        &mut self,
         component: &mut Component,
-        e:         &Edge) 
-    -> Result<(),BetweennessCentralityError>
-    {
-        let mut subgraph_sz_vec: Vec<usize>  = vec![];
-
-        let visit_markers_name = name![
-            self.name(), 
-            "find_edge_bcc_with_component_step::visit_markers"
-        ];
-
-        let mut visit_markers = VisitMarkers::new_with_single_node_visited(
-            self.num_nodes(),
-            v,
-            visit_markers_name
-        );
-
-        let v_nbr_vec = self.neighbors(v);
-
-        for &u in v_nbr_vec.iter() {
-
-            if !gh.has_edge(&Edge::new(v, u)) && visit_markers.unvisited(u) {
-
-                let cnt = self.connected_component_size_through_v_and_this_edge(
-                    &mut visit_markers, 
-                    u
-                );
-
-                subgraph_sz_vec.push(cnt);
-
-                // debug!("---{}, {}", v, cnt);
-            }
-        }
-
-        component.map_articulation_point(v,&subgraph_sz_vec);
-
-        Ok(())
-    }
-    
-    /// a. find the bcc subgraph
-    ///
-    /// b. find the articulation points in bcc
-    ///
-    /// c. find the sizes of the subgraphs
-    /// connected to each art point
-    ///
-    /// IMP: assumes @e is not in the graph
-    /// already
-    ///
-    fn find_edge_bcc_with_component(
-        &mut self, 
-        component: &mut Component,
-        e:         &Edge) 
-    -> Result<(),BetweennessCentralityError>
-    {
-        if self.has_edge(e) {
-            return Err(BetweennessCentralityError::DuplicateEdgeInsertion { 
-                edge: e.clone() 
+        edge: &Edge,
+        keep_edge: bool,
+    ) -> Result<(), BetweennessCentralityError> {
+        if !self.edges.connects(edge.src, edge.dst) {
+            return Err(BetweennessCentralityError::DataMismatch {
+                msg: format!("edge {edge:?} is absent from the graph"),
             });
         }
 
-        self.insert_edge(e);
+        let mut block = GH::empty("edge biconnected component");
+        self.find_edge_bcc_subgraph(&mut block, edge)?;
+        let attachments = self.bcc_attachments(&block.nodeid_range());
 
-        let gh_name = name![self.name(), "find_edge_bcc_with_component::gh"];
-
-        let mut gh: GH = GH::empty(gh_name);
-
-        self.find_edge_bcc_subgraph(&mut gh, e);
-
-        // g.remove_edge(e.src, e.dst); 
-        //
-        // TODO: make sure it's okay! [NO, needed
-        // below]
-        //
-        let mut art_pt_vec: Vec<NodeId> = vec![];
-
-        self.find_articulation_points(&mut art_pt_vec);
-
-        // to make art points unique
-        let mut art_pt_set: HashSet<NodeId> = default!();
-
-        for i in 0..art_pt_vec.len() {
-            art_pt_set.insert(art_pt_vec[i]);
+        if !keep_edge {
+            block.remove_edge(edge)?;
         }
+        component.reset_subgraph_with(&mut block);
+        component.clear_articulation_points();
+        for (vertex, sizes) in attachments {
+            component.map_articulation_point(component.label_map_outin(vertex), &sizes);
+        }
+        Ok(())
+    }
 
-        for v in gh.mapped_nodes() {
-
-            if art_pt_set.get(&v).is_none() {
-
-                self.find_edge_bcc_with_component_step(
-                    &gh, 
-                    v, 
-                    component, 
-                    e
-                )?;
+    pub(crate) fn bcc_attachments(&self, vertices: &[NodeId]) -> Vec<(NodeId, Vec<usize>)> {
+        // Each outside branch meets this block at exactly one articulation
+        // point. Mark the full block so an outside traversal cannot re-enter it.
+        let mut visited: HashSet<_> = vertices.iter().copied().collect();
+        let mut pending = Vec::new();
+        let mut attachments = Vec::new();
+        for &vertex in vertices {
+            let sizes = self.gather_bcc_attachment_sizes(vertex, &mut visited, &mut pending);
+            if !sizes.is_empty() {
+                attachments.push((vertex, sizes));
             }
         }
+        attachments
+    }
 
-        // fix articulation_point_map
-        gh.remove_edge(e);
+    pub(crate) fn gather_bcc_attachment_sizes(
+        &self,
+        vertex: NodeId,
+        visited: &mut HashSet<NodeId>,
+        pending: &mut Vec<NodeId>,
+    ) -> Vec<usize> {
+        let mut sizes = Vec::new();
+        for neighbor in self.neighbors(vertex) {
+            if !visited.insert(neighbor) {
+                continue;
+            }
+            pending.push(neighbor);
+            let mut size = 0;
+            while let Some(next) = pending.pop() {
+                size += 1;
+                for target in self.neighbors(next) {
+                    if visited.insert(target) {
+                        pending.push(target);
+                    }
+                }
+            }
+            sizes.push(size);
+        }
+        sizes
+    }
+}
 
-        component.reset_subgraph_with(&mut gh);
-
-        component.remap_articulation_point_map();
-
-        self.remove_edge(e);
-
+impl<GH> FindEdgeBccWithComponent<GH> for Graph<GH>
+where
+    GH: BccGraphHashInterface + GetNodeIdRange + GetNeighborsForNode + RemoveEdge,
+{
+    fn find_edge_bcc_with_component_step(
+        &mut self,
+        graph: &GH,
+        vertex: NodeId,
+        component: &mut Component,
+        _edge: &Edge,
+    ) -> Result<(), BetweennessCentralityError> {
+        let mut visited = graph.nodeid_range().into_iter().collect();
+        let sizes = self.gather_bcc_attachment_sizes(vertex, &mut visited, &mut Vec::new());
+        component.map_articulation_point(vertex, &sizes);
         Ok(())
+    }
+
+    fn find_edge_bcc_with_component(
+        &mut self,
+        component: &mut Component,
+        edge: &Edge,
+    ) -> Result<(), BetweennessCentralityError> {
+        if self.edges.connects(edge.src, edge.dst) {
+            return Err(BetweennessCentralityError::DuplicateEdgeInsertion { edge: *edge });
+        }
+        for node in [edge.src, edge.dst] {
+            if !self.nodes_map.has_map_for_node(node) {
+                return Err(BetweennessCentralityError::no_key(node.val()));
+            }
+        }
+        if edge.src == edge.dst {
+            return Err(BetweennessCentralityError::DataMismatch {
+                msg: format!("self-loop {edge:?} is outside simple graph update mode"),
+            });
+        }
+
+        let bc_computed = self.bc_computed;
+        let muc_index_current = self.muc_index_current;
+        self.insert_edge(edge)?;
+        let result = self.prepare_edge_bcc(component, edge, false);
+        let restored = self.remove_edge(edge);
+        if restored.is_ok() {
+            self.bc_computed = bc_computed;
+            self.muc_index_current = muc_index_current;
+        }
+        result.and(restored)
     }
 }

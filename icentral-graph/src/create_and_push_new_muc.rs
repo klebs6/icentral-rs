@@ -11,6 +11,7 @@ where GH
 + GetNodeIdRange
 + HasMapForNode
 + InsertEdge
++ CreateNamedEmpty
 + InsertNode
 + MappedNodes
 + NumEdges
@@ -26,45 +27,42 @@ where GH
         dst_muc_id:    MinimumUnionCycleId)
     -> Result<MinimumUnionCycleId,Self::Error>
     {
-        debug!("we will create and push a new MUC");
-
-        let mut new_muc: MinimumUnionCycle<GH> = default!();
-
+        let mut new_muc = MinimumUnionCycle::<GH>::default();
         new_muc.set_id(self.mucs.len());
 
-        merge_mucs(
-            &mut self.nodes_to_mucs,
-            &mut new_muc, 
-            &mut self.mucs[dst_muc_id.val()]
-        );
-
-        merge_mucs(
-            &mut self.nodes_to_mucs,
-            &mut new_muc, 
-            &mut self.mucs[src_muc_id.val()]
-        );
-
-        for &node in shortest_path.iter() {
-
-            let node_muc_id: MinimumUnionCycleId = self.nodes_to_mucs.mucid_for_node(node);
-
-            if node_muc_id != new_muc.id() {
-
-                merge_mucs(
-                    &mut self.nodes_to_mucs,
-                    &mut new_muc, 
-                    &mut self.mucs[node_muc_id.val()]
-                );
-            }
+        let membership = |node: NodeId| {
+            self.nodes_to_mucs.get(node)
+                .ok_or_else(|| BetweennessCentralityError::no_key(node.val()))
+        };
+        if membership(edge.src)? != src_muc_id || membership(edge.dst)? != dst_muc_id {
+            return Err(BetweennessCentralityError::DataMismatch {
+                msg: format!("MUC IDs do not match the endpoints of {edge:?}"),
+            });
         }
 
-        new_muc.insert_edge(&edge);
+        let mut merged_ids = Vec::new();
+        let mut visited = HashSet::new();
+        let ids = [Ok(dst_muc_id), Ok(src_muc_id)].into_iter()
+            .chain(shortest_path.iter().copied().map(membership));
+        for id in ids {
+            let id = id?;
+            if visited.insert(id) {
+                let existing = self.mucs.get(id.val())
+                    .filter(|muc| muc.is_valid())
+                    .ok_or_else(|| BetweennessCentralityError::no_key(id.val()))?;
+                new_muc.extend_with(existing)?;
+                merged_ids.push(id);
+            }
+        }
+        new_muc.insert_edge(edge)?;
 
         let id = new_muc.id();
-
-        // cout << endl << endl;
-        // new_muc.muc_subgraph.print_graph();
-        //
+        for node in new_muc.mapped_nodes() {
+            self.nodes_to_mucs.set_mucid_for_node(node, id);
+        }
+        for merged in merged_ids {
+            self.mucs[merged.val()].invalidate();
+        }
         self.mucs.push(new_muc);
 
         Ok(id)

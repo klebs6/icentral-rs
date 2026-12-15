@@ -32,7 +32,7 @@ pub fn time_find_mucs<G: FindMucs + GetNumMucs>(graph: &mut G)
 
     tm.start();
 
-    graph.find_mucs();
+    graph.find_mucs_fast()?;
 
     tm.stop();
 
@@ -78,22 +78,28 @@ pub fn qube_ideal_speedup_step<GH>(
     num_edges_to_insert: usize)
 -> Result<(),BetweennessCentralityError>
 where Graph<GH>
-    : InsertEdgeUpdateMuc 
+    : FindMucs
     + NodeIdToMucId 
     + GetMuc<GH> 
     + NumNodes 
     + NumEdges,
+GH: GraphHashMucInterface,
 MinimumUnionCycle<GH>
     : NumEdges 
     + NumNodes
 {
     let mut edge_stat: EdgeStat = EdgeStat::default();
 
-    debug!("Adding edge {:?}", rand_edge);
+    if rand_edge.src == rand_edge.dst || HasEdge::has_edge(graph, &rand_edge) {
+        return Err(BetweennessCentralityError::DataMismatch {
+            msg: format!("expected a missing edge for the QUBE benchmark, got {rand_edge}"),
+        });
+    }
+    debug!("Adding edge {:?} ({} of {})", rand_edge, edge_stat_vec.len() + 1, num_edges_to_insert);
 
     tm.start();
 
-    graph.insert_edge_update_muc(&rand_edge);
+    graph.try_insert_edge_update_muc(&rand_edge)?;
 
     tm.stop();
 
@@ -105,14 +111,12 @@ MinimumUnionCycle<GH>
     edge_stat.muc_num_nodes = graph.muc(muc_id).num_nodes();
 
     // estimating ideal speedup using the node and edge proportions
-    let mut ideal_speedup: f64 = 0.0;
-
     let v:  f64 = graph.num_nodes() as f64;
     let e:  f64 = graph.num_edges() as f64;
     let vm: f64 = edge_stat.muc_num_nodes as f64;
     let em: f64 = edge_stat.muc_num_edges as f64;
 
-    ideal_speedup = ((v + e) / (vm + em)) * (v / vm);
+    let ideal_speedup = ((v + e) / (vm + em)) * (v / vm);
 
     *tot_ideal_speedup += ideal_speedup;
 
@@ -143,7 +147,6 @@ where Graph<GH>
     : PrintHeader 
     + FindMucs 
     + GetNumMucs 
-    + InsertEdgeUpdateMuc 
     + NumNodes 
     + NumEdges 
     + HasEdge 
@@ -159,41 +162,42 @@ GH
     + InsertEdge 
     + InsertNode
 {
-    let mut g = GH::new_from_graph_ref(&*graph, "qube_ideal_speedup::g");
-
-    graph.print_header();
-
-    time_find_mucs(graph)?;
-
     debug!("Generating edges...");
 
-    let rand_edge_vec = generate_random_edges(
-        graph,
-        rand_edge_vec,
-        num_edges_to_insert
-    )?;
+    let rand_edge_vec = match rand_edge_vec {
+        Some(edges) if !edges.is_empty() => edges,
+        _ if num_edges_to_insert == 0 => return Ok(()),
+        _ => gen_rand_edges_for_nodes(
+            &mut WyRand::default(),
+            num_edges_to_insert,
+            graph,
+            &graph.mapped_nodes(),
+        )?,
+    };
+    // A replay list determines its own sample size.
+    let count = rand_edge_vec.len();
 
-    let mut edge_stat_vec: Vec<EdgeStat> = vec![];
+    graph.print_header();
+    time_find_mucs(graph)?;
+
+    let mut edge_stat_vec = Vec::with_capacity(count);
 
     let mut tot_ideal_speedup: f64 = 0.0;
 
     let mut tm: Timer = Timer::default();
 
-    for idx in 0..rand_edge_vec.len() {
-
-        let rand_edge: Edge = rand_edge_vec[idx];
-
+    for rand_edge in rand_edge_vec {
         qube_ideal_speedup_step(
             &mut edge_stat_vec,
             &mut tm,
             &mut tot_ideal_speedup,
             rand_edge, 
             graph, 
-            num_edges_to_insert
+            count
         )?;
     }
 
-    let avg_ideal_speedup: f64 = tot_ideal_speedup / num_edges_to_insert as f64;
+    let avg_ideal_speedup: f64 = tot_ideal_speedup / count as f64;
 
     debug!("[[Average speedup (ideal): {}]]", avg_ideal_speedup);
 

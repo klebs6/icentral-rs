@@ -6,6 +6,10 @@ renew-traits = "0.1.0"
 path = "../icentral-3p"
 version = "0.1.0"
 
+[dependencies.icentral-errors]
+path = "../icentral-errors"
+version = "0.1.0"
+
 [dependencies.icentral-graph-interface]
 path = "../icentral-graph-interface"
 version = "0.1.1"

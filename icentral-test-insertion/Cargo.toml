@@ -105,3 +105,7 @@ keywords = [
 license = "MIT OR Apache-2.0"
 name = "icentral-test-insertion"
 version = "0.1.1"
+
+[dependencies.icentral-test-fuad]
+path = "../icentral-test-fuad"
+version = "0.1.1"

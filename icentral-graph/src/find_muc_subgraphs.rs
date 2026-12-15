@@ -5,7 +5,6 @@ impl<GH> FindMucSubgraphs for Graph<GH>
 
 where GH
 : GetConnectedComponentSizes
-+ ClearMucs 
 + CreateNamedEmpty
 + ExtendWith<GH,Error=BetweennessCentralityError>
 + GetEdges
@@ -15,31 +14,17 @@ where GH
 + HasMapForNode
 + InsertEdge
 + InsertNode
-+ IsValid 
 + MappedNodes
 + NumEdges
 + NumNodes
 
 {
 
-    /**
-      | TODO not sure what to do with single node
-      | muc's, will not do anything for them
-      | now
-      |
-      */
-    fn find_muc_subgraphs(&mut self, muc_id: MinimumUnionCycleId) 
-    -> Result<(),BetweennessCentralityError> 
+    /// Prepare external attachment graphs for scoring changes inside a MUC.
+    fn find_muc_subgraphs(&mut self, muc_id: MinimumUnionCycleId)
+        -> Result<(), BetweennessCentralityError>
     {
-        debug!("finding muc_subgraphs for muc_id={}", muc_id);
-
-        // THIS IS SLOW, and not needed for the
-        // QUBE ideal speedup experiemtn so just
-        // return if you want to do this
-        // experiment..
-        //
-        // return;
-        //
+        // A singleton has no internal edge to update.
         if self.muc(muc_id).num_nodes() == 1 {
             return Ok(());
         }
@@ -52,17 +37,8 @@ where GH
 
         let muc = self.muc(muc_id);
 
-        if let conn_vertex_map = muc.vertex_map()? {
-
-            for item in conn_vertex_map.iter() {
-
-                let mapping = self.build_graphhash_mapping_for_conn_vertex(
-                    item, 
-                    muc_id
-                )?;
-
-                to_insert.push(mapping);
-            }
+        for item in muc.vertex_map()?.iter() {
+            to_insert.push(self.build_graphhash_mapping_for_conn_vertex(item, muc_id)?);
         }
 
         for (id,g) in to_insert.into_iter() {

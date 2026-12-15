@@ -12,6 +12,108 @@ pub trait BccGraphHashInterface
 impl<T> BccGraphHashInterface for T
 where T: NumNodes + NumEdges + GetEdges + InsertEdge + CreateNamedEmpty {}
 
+struct Frame {
+    vertex: NodeId,
+    discovery: usize,
+    low: usize,
+    parent: Option<NodeId>,
+    block_start: usize,
+    neighbors: std::vec::IntoIter<NodeId>,
+}
+
+pub(crate) fn walk_edge_blocks<G, I, F>(
+    graph: &G,
+    roots: I,
+    first_edge: Option<Edge>,
+    mut visit: F,
+) -> bool
+where
+    G: GetNeighborsForNode,
+    I: IntoIterator<Item = NodeId>,
+    F: FnMut(&[Edge]) -> bool,
+{
+    let mut discovered = HashMap::new();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut edges = Vec::new();
+    for root in roots {
+        if discovered.contains_key(&root) {
+            continue;
+        }
+
+        let discovery = discovered.len();
+        discovered.insert(root, discovery);
+        let mut neighbors = graph.neighbors(root);
+        if let Some(edge) = first_edge {
+            if let Some(index) = neighbors.iter().position(|&v| v == edge.dst) {
+                neighbors.swap(0, index);
+            }
+        }
+        stack.push(Frame {
+            vertex: root,
+            discovery,
+            low: discovery,
+            parent: None,
+            block_start: 0,
+            neighbors: neighbors.into_iter(),
+        });
+
+        while let Some(frame) = stack.last_mut() {
+            if let Some(next) = frame.neighbors.next() {
+                let from = frame.vertex;
+                if let Some(&discovery) = discovered.get(&next) {
+                    if Some(next) != frame.parent && discovery < frame.discovery {
+                        frame.low = frame.low.min(discovery);
+                        edges.push(Edge::new(from, next));
+                    }
+                } else {
+                    let block_start = edges.len();
+                    edges.push(Edge::new(from, next));
+                    let discovery = discovered.len();
+                    discovered.insert(next, discovery);
+                    stack.push(Frame {
+                        vertex: next,
+                        discovery,
+                        low: discovery,
+                        parent: Some(from),
+                        block_start,
+                        neighbors: graph.neighbors(next).into_iter(),
+                    });
+                }
+                continue;
+            }
+
+            let child = stack.pop().expect("finished DFS frame");
+            if let Some(parent) = stack.last_mut() {
+                parent.low = parent.low.min(child.low);
+                if child.low >= parent.discovery {
+                    if visit(&edges[child.block_start..]) {
+                        return true;
+                    }
+                    edges.truncate(child.block_start);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Find bridges in the components reached from `roots` in a simple undirected graph.
+/// Roots and neighbors may use arbitrary node IDs.
+pub fn find_bridge_edges_from_roots<G, I>(graph: &G, roots: I) -> Vec<Edge>
+where
+    G: GetNeighborsForNode,
+    I: IntoIterator<Item = NodeId>,
+{
+    let mut bridges = Vec::new();
+    walk_edge_blocks(graph, roots, None, |block| {
+        if let [edge] = block {
+            bridges.push(*edge);
+        }
+        false
+    });
+    bridges
+}
+
 pub fn bcc_dfs_visitor<'a,G,GH>(
     graph:      &G, 
     u:          NodeId,
@@ -76,7 +178,7 @@ where G: GetNeighborsForNode, GH: BccGraphHashInterface
 
     *tree_edge_cnt += 1;
 
-    bcc_dfs_visitor(graph, v, ctx, bcc_vec);
+    bcc_dfs_visitor(graph, v, ctx, bcc_vec)?;
 
     ctx.low_vec.set_distance_for_node(
         u, 
@@ -97,7 +199,7 @@ where G: GetNeighborsForNode, GH: BccGraphHashInterface
 
             let e: Edge = ctx.edge_stack.pop().unwrap();
 
-            bcc.insert_edge(&e);
+            bcc.insert_edge(&e)?;
 
             if e == last_edge {
                 break;
@@ -108,4 +210,32 @@ where G: GetNeighborsForNode, GH: BccGraphHashInterface
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walker_separates_blocks_at_shared_vertices_and_handles_disconnected_roots() {
+        let mut graph = NeighborsMap::new(8, "edge blocks");
+        for (u, v) in [(0, 1), (1, 2), (2, 0), (2, 3), (3, 4), (4, 2), (4, 5), (6, 7)] {
+            graph.add_edge(&Edge::new_with_ids(u, v));
+        }
+        let mut blocks = Vec::new();
+        assert!(!walk_edge_blocks(&graph, NodeIdRange::new(0, 8), None, |block| {
+            let mut members: Vec<_> = block.iter().map(|edge| {
+                let (u, v) = (edge.src.val(), edge.dst.val());
+                (u.min(v), u.max(v))
+            }).collect();
+            members.sort_unstable();
+            blocks.push(members);
+            false
+        }));
+        blocks.sort_unstable();
+        assert_eq!(blocks, vec![
+            vec![(0, 1), (0, 2), (1, 2)], vec![(2, 3), (2, 4), (3, 4)],
+            vec![(4, 5)], vec![(6, 7)],
+        ]);
+    }
 }

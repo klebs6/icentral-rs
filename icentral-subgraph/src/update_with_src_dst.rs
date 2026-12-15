@@ -9,11 +9,8 @@ impl UpdateWithSrcDst for SubGraph {
 
         self.set_distance_one_step_away(dst,src);
 
-        // self.bcc_fast_subgraph.parents[dst].clear();
-        // self.bcc_fast_subgraph.parents[dst].push_back(src);
-        self.inc_path_counts_update_path_counts(dst,src);
-
-        // self.bcc_fast_subgraph.path_counts.path_count_for_node(&dst) = self.bcc_fast_subgraph.inc_path_counts.path_count_for_node(&dst);
+        // Every shortest path to src contributes a new path through this edge.
+        self.inc_path_counts_set_path_count_for_node(dst, self.path_count_for_node(src));
         self.visit(dst);
     }
 }

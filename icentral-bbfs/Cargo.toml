@@ -46,6 +46,12 @@ version = "0.1.0"
 path = "../icentral-workspace"
 version = "0.1.1"
 
+[dev-dependencies.icentral-graph-hash]
+path = "../icentral-graph-hash"
+
+[dev-dependencies.icentral-edges]
+path = "../icentral-edges"
+
 [package]
 categories = [
     "algorithms",

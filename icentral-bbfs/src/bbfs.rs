@@ -19,7 +19,10 @@ pub fn bbfs(
     source:        NodeId)
 -> Result<(),BetweennessCentralityError> 
 {
-    let config = maybe_config.unwrap_or(default!());
+    if source.val() >= component.num_nodes() {
+        return Err(BCError::no_key(source.val()));
+    }
+    let config = maybe_config.unwrap_or_default();
 
     let mut queue = bbfs_initialize(&config, workspace, source)?;
 
@@ -74,205 +77,6 @@ fn bbfs_initialize(
     queue.enqueue(source);
 
     Ok(queue)
-}
-
-fn bbfs_rbfs_d1_comp_type_graph_handle_nodeid(
-    w:                    NodeId,
-    delta_bc_of_vertices: &mut BetweennessScores,
-    workspace:            &mut ICentralWorkspace,
-    source:               NodeId,
-    edge:                 Edge) 
--> Result<(),BetweennessCentralityError> 
-{
-    let parents = workspace.parents_for_node(w);
-
-    for &v in parents.iter() {
-
-        bbfs_update(workspace,v,w);
-    }
-
-    bbfs_update_if_match_edge_dst(workspace, w, &edge);
-
-    if w != source {
-
-        workspace.update_delta_bc_of_vertices_for_node(
-            w, 
-            delta_bc_of_vertices
-        );
-    }
-
-    Ok(())
-}
-
-fn bbfs_rbfs_d1_comp_type_graph(
-    delta_bc_of_vertices: &mut BetweennessScores,
-    workspace:            &mut ICentralWorkspace,
-    source:               NodeId,
-    edge:                 Edge) 
--> Result<(),BetweennessCentralityError> 
-{
-    for i in (0..=workspace.stack_len() - 1).rev() {
-
-        let w: NodeId = workspace.stack_node_at_index(i);
-
-        bbfs_rbfs_d1_comp_type_graph_handle_nodeid(
-            w,
-            delta_bc_of_vertices,
-            workspace,
-            source,
-            edge
-        )?;
-    }
-
-    Ok(())
-}
-
-fn bbfs_rbfs_d1_comp_type_bcc_step(
-    v_n:                  NodeId,
-    delta_bc_of_vertices: &mut BetweennessScores,
-    workspace:            &mut ICentralWorkspace,
-    component:            &Component,
-    source:               NodeId,
-    edge:                 Edge) 
--> Result<(),BetweennessCentralityError> 
-{
-    workspace.maybe_update_capital_deltas_for_component(component,source,v_n);
-    workspace.update_deltas_for_each_p(component,source,v_n);
-
-    // IMP: this is the only change that happens
-    // to workspace.parents, @src should be added as
-    // parent for dst
-    if v_n == edge.dst {
-
-        let v_p: NodeId = edge.src;
-
-        workspace.update_new_deltas_with_new_delta_ratio(v_p, v_n);
-
-        let new_sp_sn: f64 = workspace.get_new_delta_ratio(v_p,v_n);
-
-        if component.has_articulation_point(source) {
-
-            workspace.update_new_capital_deltas_with_new_delta_ratio(v_p,v_n);
-
-            delta_bc_of_vertices.set_score_for_node(
-                v_p,
-                {
-                    let t0 = delta_bc_of_vertices.score_for_node(v_p);
-                    let t1 = workspace.new_capital_deltas_delta_value_for_node(v_n);
-                    t0 + t1 * new_sp_sn / 2.0
-                }
-            );
-        }
-
-        if source != v_n {
-
-            delta_bc_of_vertices.decrease_score_for_node(
-                v_n, 
-                workspace.delta_value_for_node(v_n) / 2.0
-            );
-
-            delta_bc_of_vertices.increase_score_for_node(
-                v_n, 
-                workspace.new_deltas_delta_value_for_node(v_n) / 2.0
-            );
-        }
-
-        if component.has_articulation_point(source) {
-
-            let vg_s: f64 = component.subgraph_micentraltude_through_articulation_point(source);
-
-            delta_bc_of_vertices.decrease_score_for_node(
-                v_n, 
-                workspace.delta_value_for_node(v_n) * vg_s
-            );
-
-            delta_bc_of_vertices.decrease_score_for_node(
-                v_n, 
-                workspace.capital_deltas_delta_value_for_node(v_n) / 2.0
-            );
-
-            delta_bc_of_vertices.increase_score_for_node(
-                v_n, 
-                workspace.new_deltas_delta_value_for_node(v_n) * vg_s
-            );
-
-            delta_bc_of_vertices.increase_score_for_node(
-                v_n, 
-                workspace.new_capital_deltas_delta_value_for_node(v_n) / 2.0
-            );
-        }
-    }
-
-    Ok(())
-}
-
-/// BiconnectedComponents or MinimumUnionCycle
-/// case: involved case, with external pairs
-/// contribution
-///
-fn bbfs_rbfs_d1_comp_type_bcc(
-    delta_bc_of_vertices:  &mut BetweennessScores,
-    workspace:             &mut ICentralWorkspace,
-    component:             &Component,
-    source:                NodeId,
-    edge:                  Edge) 
--> Result<(),BetweennessCentralityError> 
-{
-    for i in (0..=workspace.stack_len() - 1).rev() {
-
-        let v_n: NodeId = workspace.stack_node_at_index(i);
-
-        bbfs_rbfs_d1_comp_type_bcc_step(
-            v_n,
-            delta_bc_of_vertices,
-            workspace,
-            component,
-            source,
-            edge
-        )?;
-    }
-
-    Ok(())
-}
-
-fn bbfs_rbfs_d1(
-    delta_bc_of_vertices:  &mut BetweennessScores,
-    workspace:             &mut ICentralWorkspace,
-    component:             &Component,
-    source:                NodeId,
-    edge:                  Edge) 
--> Result<(),BetweennessCentralityError> 
-{
-    bbfs(
-        Some(BBFSConfig::new_rbfs_d1(edge)),
-        workspace,
-        component,
-        source
-    )?;
-
-    workspace.refill_deltass(component.num_nodes());
-
-    match component.ty() {
-
-        CompType::Graph => bbfs_rbfs_d1_comp_type_graph(
-            delta_bc_of_vertices,
-            workspace,
-            source,
-            edge
-        )?,
-
-        CompType::BiconnectedComponent => bbfs_rbfs_d1_comp_type_bcc(
-            delta_bc_of_vertices,
-            workspace,
-            &component,
-            source,
-            edge
-        )?,
-
-        _ => { unimplemented!() }
-    }
-
-    Ok(())
 }
 
 fn bbfs_step(
@@ -362,65 +166,28 @@ fn bbfs_step(
     Ok(())
 }
 
-fn bbfs_update_deltas(
-    workspace: &mut ICentralWorkspace, 
-    v:         NodeId, 
-    w:         NodeId
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use icentral_edges::InsertEdge;
+    use icentral_graph_hash::GraphHash;
 
-) {
-    let step = workspace.calculate_deltas_step(v,w);
+    #[test]
+    fn counts_an_added_equal_length_route_through_its_descendant() {
+        let mut graph = GraphHash::empty("path with a tail");
+        for vertex in 0..4 {
+            graph.insert_edge(&Edge::new_with_ids(vertex, vertex + 1)).unwrap();
+        }
+        let component = Component::new_from_graph_ref(&graph, "path with a tail");
+        let mut workspace = ICentralWorkspace::new_init_all(5, "test BF traversal");
+        let config = BBFSConfig::new_rbfs_d1(Edge::new_with_ids(0, 3));
+        bbfs(Some(config), &mut workspace, &component, NodeId::from(1)).unwrap();
 
-    workspace.increment_delta_value_for_node(v, step);
-}
-
-fn bbfs_update_new_deltas(
-    workspace: &mut ICentralWorkspace, 
-    v: NodeId, 
-    w: NodeId) 
-{
-    let sigma_ratio = workspace.new_sigmas_sigma_ratio(v,w);
-
-    let new_delta_w = workspace.new_deltas_delta_value_for_node(w);
-
-    let update      = sigma_ratio * (1.0 + new_delta_w);
-
-    workspace.new_deltas_increment_delta_value_for_node(
-        v, 
-        update
-    );
-}
-
-fn bbfs_update(
-    workspace: &mut ICentralWorkspace, 
-    v: NodeId, 
-    w: NodeId
-) {
-    bbfs_update_deltas(workspace,v,w);
-    bbfs_update_new_deltas(workspace,v,w);
-}
-
-fn bbfs_update_if_match_edge_dst(
-    workspace: &mut ICentralWorkspace, 
-    w: NodeId, 
-    e: &Edge) 
-{
-    if w == e.dst {
-
-        let v_p: NodeId = e.src;
-
-        let new_sp_sn: f64 = {
-            let t0 = workspace.new_deltas_delta_value_for_node(v_p);
-            let t1 = workspace.new_deltas_delta_value_for_node(w);
-            t0 as f64 / t1 as f64
-        };
-
-        workspace.new_deltas_set_delta_value_for_node(
-            v_p, 
-            {
-                let t0 = workspace.new_deltas_delta_value_for_node(v_p);
-                let t1 = 1.0 + workspace.new_deltas_delta_value_for_node(w);
-                t0 + new_sp_sn * t1
-            }
-        );
+        assert_eq!(workspace.stack_len(), 5);
+        assert_eq!(workspace.distance(NodeId::from(4)), 3.0);
+        assert_eq!(workspace.sigma_value_for_node(NodeId::from(4)), 1.0);
+        assert_eq!(workspace.new_sigmas_sigma_value_for_node(NodeId::from(4)), 2.0);
+        assert_eq!(workspace.parents_for_node(NodeId::from(3)), [NodeId::from(2)]);
+        assert!(matches!(bbfs(None, &mut workspace, &component, NodeId::from(5)), Err(BCError::NoKey { key: 5 })));
     }
 }

@@ -173,7 +173,7 @@ impl ReinitWithLen for ParentsMap {
 
     fn reinit(&mut self, len: usize) {
 
-        debug!("reinitializing ParentsMap to len {}", len);
+        debug!("reinitializing ParentsMap {} to len {}", self.name, len);
 
         self.data.refill(len,EMPTY_PARENTS);
     }

@@ -69,50 +69,7 @@ impl SubGraph {
         stack: &mut Stack<NodeId>)
     -> Result<(),BetweennessCentralityError>
     {
-        while let Some(v_i) = self.queue.dequeue() {
-
-            stack.push(v_i);
-
-            if v_i == dst {
-
-                self.new_path_counts_increment_path_count_for_node(
-                    v_i,
-                    self.path_count_for_node(src)
-                );
-            }
-
-            let nbrs = self.nodes_map.neighbors(v_i);
-
-            for &v_n in nbrs.iter() {
-
-                if self.distances.is_infinite(v_n) {
-
-                    self.enqueue(v_n);
-
-                    self.distances.set_distance_for_node(
-                        v_n, 
-                        self.distance(v_i) + 1.0
-                    );
-                }
-
-                if self.distance(v_n) == self.distance(v_i) + 1.0 {
-
-                    self.increment_path_count_for_node_from(
-                        v_n, 
-                        v_i
-                    );
-
-                    self.new_path_counts_increment_path_count_for_node_from(
-                        v_n,
-                        v_i,
-                    );
-
-                    self.add_parent(v_n, v_i);
-                }
-            }
-        }
-
-        Ok(())
+        self.iteration1_fill_stack(stack, src, dst)
     }
 
     pub fn iteration2_build_stack(&mut self, 
@@ -120,37 +77,12 @@ impl SubGraph {
         stack: &mut Vec<NodeId>)
     -> Result<(),BetweennessCentralityError> 
     {
-        while let Some(v_i) = self.queue.dequeue() {
-
-            stack.push(v_i);
-
-            let neighbors = self.nodes_map.neighbors(v_i);
-
-            for &v_n in neighbors.iter() {
-
-                if self.distances.is_infinite(v_n) {
-
-                    self.enqueue(v_n);
-
-                    self.distances.set_distance_for_node(
-                        v_n, 
-                        self.distance(v_i) + 1.0
-                    );
-                }
-
-                if self.distance_is_one_step_away(v_n, v_i) {
-
-                    self.increment_path_count_for_node_from(
-                        v_n, 
-                        v_i
-                    );
-
-                    self.add_parent(v_n, v_i);
-                }
-            }
+        if self.distances.try_distance(s) != Some(0.0) {
+            return Err(BetweennessCentralityError::DataMismatch {
+                msg: format!("iteration 2 was not initialized for source {s}"),
+            });
         }
-
-        Ok(())
+        self.iteration2_update1(stack)
     }
 
     pub fn init_iteration1(&mut self, source: NodeId)
@@ -172,6 +104,12 @@ impl SubGraph {
         src:   NodeId, 
         dst:   NodeId)
     {
+        stack.push(v_i);
+        // Count the extra parent before forwarding the new total to children.
+        if v_i == dst {
+            self.new_path_counts_increment_path_count_for_node(v_i, self.path_count_for_node(src));
+        }
+
         let neighbors = self.nodes_map.neighbors(v_i);
 
         for &node in neighbors.iter() {
@@ -212,18 +150,6 @@ impl SubGraph {
     {
         while let Some(v_i) = self.queue.dequeue() {
 
-            stack.push(v_i);
-
-            if v_i == dst {
-
-                let src_paths = self.path_count_for_node(src);
-
-                self.new_path_counts_increment_path_count_for_node(
-                    v_i, 
-                    src_paths
-                );
-            }
-
             self.iteration1_step1_process_nodes(
                 v_i, 
                 stack, 
@@ -248,29 +174,8 @@ impl SubGraph {
 
     pub fn adjust_stack(&self, stack: &mut Vec<NodeId>) {
 
-        // fix order of stack
-        // IMP::THIS CAN BE MADE much BETTER!
-        // HEAP FOR EXAMPLE
-        // EVEN THE SWAPPING CAN BE DONE MORE EFFICIENTLY
-        // for now it's not a bottleneck
-        for i in 1..stack.len() {
-
-            if self.distance_is_farther_away(stack[i - 1], stack[i]) {
-
-                let mut j: usize = i;
-
-                while self.distance_is_farther_away(stack[j - 1], stack[j]) {
-
-                    let tmp: NodeId = stack[j - 1];
-
-                    stack[j - 1] = stack[j];
-
-                    stack[j] = tmp;
-
-                    j -= 1;
-                }
-            }
-        }
+        // Keep the original BFS order within each distance layer.
+        stack.sort_by(|&a, &b| self.distance(a).total_cmp(&self.distance(b)));
     }
 
     pub fn resize_pair_dependencies_and_sigma_based_on_map_len(&mut self) {
@@ -460,17 +365,18 @@ impl SubGraph {
         &mut self,
         v_n:                 NodeId,
         source:              NodeId,
-        stack:               &Vec<NodeId>,
+        _stack:              &Vec<NodeId>,
         tmp_subgraph_map:    &SubGraphMap<GH>,
         tmp_conn_vertex_map: &ConnVertexMap,
-        scores:              &mut BetweennessScores) 
+        scores:              &mut BetweennessScores)
+    -> Result<(), BetweennessCentralityError>
     {
         self.maybe_update_all_sigmas(
             v_n,
             source,
             tmp_subgraph_map,
             tmp_conn_vertex_map
-        );
+        )?;
 
         self.muc_attenuate_no_new(
             v_n,
@@ -492,6 +398,8 @@ impl SubGraph {
             tmp_subgraph_map,
             tmp_conn_vertex_map,
         );
+
+        Ok(())
     }
 
     pub fn rbfs1_to_add_the_new_pair_dependencies<GH: NumNodes>(
@@ -503,11 +411,7 @@ impl SubGraph {
         scores:              &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError>
     {
-        for i in (0..=stack.len() - 1).rev() {
-
-            // RBFS to subtract old pair dependency
-            let v_n: NodeId = stack[i];;
-
+        for &v_n in stack.iter().rev() {
             self.rbfs1_to_add_the_new_pair_dependencies_step(
                 v_n, 
                 source, 
@@ -515,7 +419,7 @@ impl SubGraph {
                 tmp_subgraph_map, 
                 tmp_conn_vertex_map, 
                 scores
-            );
+            )?;
         }
 
         Ok(())
@@ -525,7 +429,7 @@ impl SubGraph {
         &mut self,
         v_n:                 NodeId,
         source:              NodeId,
-        stack:               &Vec<NodeId>,
+        _stack:              &Vec<NodeId>,
         tmp_subgraph_map:    &SubGraphMap<GH>,
         tmp_conn_vertex_map: &ConnVertexMap,
         scores:              &mut BetweennessScores) 
@@ -568,13 +472,11 @@ impl SubGraph {
         stack:               &Vec<NodeId>,
         tmp_subgraph_map:    &SubGraphMap<GH>,
         tmp_conn_vertex_map: &ConnVertexMap,
-        scores:              &mut BetweennessScores) 
+        scores:              &mut BetweennessScores)
+    -> Result<(), BetweennessCentralityError>
     {
         // RBFS to add the new pair dependencies
-        for i in (0..=stack.len() - 1).rev() {
-
-            let v_n: NodeId = stack[i];
-
+        for &v_n in stack.iter().rev() {
             self.rbfs2_to_add_the_new_pair_dependencies_step(
                 v_n, 
                 source, 
@@ -582,8 +484,10 @@ impl SubGraph {
                 tmp_subgraph_map, 
                 tmp_conn_vertex_map, 
                 scores
-            );
+            )?;
         }
+
+        Ok(())
     }
 
     pub fn src_dist_is_greater_than_dst_plus_one(
@@ -616,11 +520,16 @@ impl SubGraph {
         scores:              &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError> 
     {
+        if src_distance == dst_distance {
+            return Ok(());
+        }
+        let (src, dst) = if src_distance < dst_distance { (src, dst) } else { (dst, src) };
         let mut stack: Vec<NodeId> = default!();
+        let mut updated_scores = scores.clone();
 
         self.init_iteration2(source);
 
-        self.iteration2_update1(&mut stack)?;
+        self.iteration2_build_stack(source, &mut stack)?;
 
         /*
         * steps:
@@ -634,12 +543,13 @@ impl SubGraph {
             &stack,
             tmp_subgraph_map,
             tmp_conn_vertex_map,
-            scores,
-        );
+            &mut updated_scores,
+        )?;
 
-        self.compute_new_path_counts_and_paths(src,dst);
+        self.compute_new_path_counts_and_paths(src, dst);
+        self.update(src, dst);
 
-        self.iteration2_update2();
+        self.iteration2_update2()?;
 
         self.adjust_stack(&mut stack);
 
@@ -650,9 +560,10 @@ impl SubGraph {
             &stack,
             tmp_subgraph_map,
             tmp_conn_vertex_map,
-            scores,
-        );
+            &mut updated_scores,
+        )?;
 
+        *scores = updated_scores;
         Ok(())
     }
 
@@ -731,21 +642,122 @@ impl SubGraph {
         Ok(())
     }
 
-    pub fn iteration2_step3_process(&mut self, v: NodeId)
-    {
-        let nbrs = self.neighbors(v);
+    pub fn iteration2_step3_process(&mut self, v: NodeId) -> Result<(), BetweennessCentralityError> {
+        for neighbor in self.neighbors(v) {
+            self.iteration2_step3_process_neighbor(v, neighbor)?;
+        }
 
-        for &nbr in nbrs.iter() {
+        Ok(())
+    }
 
-            self.iteration2_step3_process_neighbor(v,nbr);
+    pub fn iteration2_step3(&mut self) -> Result<(), BetweennessCentralityError> {
+        while let Some(v) = self.queue.dequeue() {
+            self.iteration2_step3_process(v)?;
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Attachment(usize);
+
+    impl NumNodes for Attachment {
+        fn num_nodes(&self) -> usize {
+            self.0
         }
     }
 
-    pub fn iteration2_step3(&mut self)
-    {
-        while let Some(v) = self.queue.dequeue() {
-
-            self.iteration2_step3_process(v);
+    #[test]
+    fn adjacent_insertion_counts_new_paths_before_forwarding_to_children() {
+        let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(NodeId::from);
+        let mut graph = SubGraph::empty("two branches");
+        graph.nodes_map_reinit(5);
+        for (src, dst) in [(a, b), (a, c), (c, d), (d, e), (e, d)] {
+            graph.insert_edge(&Edge::new(src, dst)).unwrap();
         }
+        assert_eq!(graph.neighbors(e), vec![d]);
+        graph.init_iteration1(a);
+        let mut stack: Stack<NodeId> = default!();
+        graph.iteration1_build_stack(b, d, &mut stack).unwrap();
+        assert_eq!(graph.path_count_for_node(e), 1);
+        assert_eq!(graph.new_path_counts_path_count_for_node(e), 2);
+        assert_eq!(std::iter::from_fn(|| stack.pop()).count(), 5);
+    }
+
+    #[test]
+    fn shortcut_reaches_descendants_and_preserves_reverse_pass_scores() {
+        let nodes = [0, 1, 2, 3].map(NodeId::from);
+        let [a, b, c, d] = nodes;
+        let mut path = SubGraph::empty("original");
+        path.nodes_map_reinit(4);
+        for (src, dst) in [(a, b), (b, c), (c, d)] {
+            path.insert_edge(&Edge::new(src, dst)).unwrap();
+        }
+        let mut graph = SubGraph::empty("working");
+        graph.reset_with(&path);
+        let mut components = SubGraphMap::<Attachment>::empty_mapped("attachments");
+        let mut vertices = ConnVertexMap::empty_mapped("vertices");
+        let mut scores = BetweennessScores::new(4, "delta");
+        graph.iteration_2(&components, &vertices, a, c, a, 2.0, 0.0, &mut scores).unwrap();
+        assert_eq!(graph.distance(d), 2.0);
+        assert_eq!(graph.path_count_for_node(d), 1);
+        assert_eq!(nodes.map(|v| scores.score_for_node(v)), [0.0, -1.0, 0.0, 0.0]);
+
+        for v in [a, d] {
+            components.set_subgraph_map_for_node(v, Arc::new(Attachment(1)));
+            vertices.set_vertex_map_for_node(v, vec![]);
+        }
+        let mut weighted = BetweennessScores::new(4, "weighted delta");
+        graph.iteration_2(&components, &vertices, a, a, c, 0.0, 2.0, &mut weighted).unwrap();
+        assert_eq!(nodes.map(|v| weighted.score_for_node(v)), [0.0, -3.5, 0.0, 0.0]);
+        // D2 reuses one dependency workspace. The D1 scratch maps stay clean.
+        assert_eq!(nodes.map(|v| graph.new_sigmas_sigma_value_for_node(v)), [0.0; 4]);
+
+        graph.init_iteration2(a);
+        let mut stack = Vec::new();
+        assert!(graph.iteration2_build_stack(b, &mut stack).is_err());
+        assert!(stack.is_empty());
+        graph.iteration2_build_stack(a, &mut stack).unwrap();
+        stack.reverse();
+        graph.adjust_stack(&mut stack);
+        assert_eq!(stack, nodes);
+    }
+
+    #[test]
+    fn attachment_error_reaches_caller_without_changing_scores() {
+        let [a, b, c, d] = [0, 1, 2, 3].map(NodeId::from);
+        let mut original = SubGraph::empty("original path");
+        original.nodes_map_reinit(4);
+        for (src, dst) in [(a, b), (b, c), (c, d)] {
+            original.insert_edge(&Edge::new(src, dst)).unwrap();
+        }
+        let mut graph = SubGraph::empty("working path");
+        graph.reset_with(&original);
+
+        let mut components = SubGraphMap::empty_mapped("attachment sizes");
+        components.set_subgraph_map_for_node(a, Arc::new(Attachment(1)));
+        components.set_subgraph_map_for_node(b, Arc::new(Attachment(i32::MAX as usize + 1)));
+        let mut vertices = ConnVertexMap::empty_mapped("attachment vertices");
+        vertices.set_vertex_map_for_node(a, vec![]);
+        vertices.set_vertex_map_for_node(b, vec![]);
+
+        let mut scores = BetweennessScores::new(4, "existing scores");
+        scores.set_score_for_node(c, 50.0);
+        let result = graph.iteration_2(&components, &vertices, a, a, d, 0.0, 3.0, &mut scores);
+        assert!(matches!(result, Err(BetweennessCentralityError::TryFromIntError(_))));
+        assert_eq!([a, b, c, d].map(|node| scores.score_for_node(node)), [0.0, 0.0, 50.0, 0.0]);
+
+        let result = graph.rbfs2_to_add_the_new_pair_dependencies(
+            a,
+            &vec![b],
+            &components,
+            &vertices,
+            &mut scores,
+        );
+        assert!(matches!(result, Err(BetweennessCentralityError::TryFromIntError(_))));
     }
 }

@@ -21,6 +21,10 @@ version = "0.1.1"
 path = "../icentral-errors"
 version = "0.1.0"
 
+[dependencies.icentral-gen-rand-edges]
+path = "../icentral-gen-rand-edges"
+version = "0.1.1"
+
 [dependencies.icentral-graph]
 path = "../icentral-graph"
 version = "0.1.1"

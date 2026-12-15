@@ -33,7 +33,7 @@ crate::ix!();
                     sizes: &Vec<usize>);
 
                 #[call(iter)]
-                pub fn articulation_point_map_iter(&self) -> std::collections::hash_map::Iter<'_,NodeId,Vec<usize>>;
+                pub fn articulation_point_map_iter(&self) -> impl Iterator<Item = (NodeId, &Vec<usize>)> + '_;
             }
         }
     };
@@ -74,7 +74,7 @@ crate::ix!();
                         sizes: &Vec<usize>);
 
                     #[call(iter)]
-                    pub fn [<$tag _articulation_point_map_iter>](&self) -> std::collections::hash_map::Iter<'_,NodeId,Vec<usize>>;
+                    pub fn [<$tag _articulation_point_map_iter>](&self) -> impl Iterator<Item = (NodeId, &Vec<usize>)> + '_;
                 }
             }
         }

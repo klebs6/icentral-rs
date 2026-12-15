@@ -4,7 +4,7 @@ crate::ix!();
 //-------------------------------------------[icentral/src/graph_t.cc]
 //-------------------------------------------[icentral/src/bcc_scratch.cc]
 
-/// TODO: remove this
+/// Emit the edge list and minimum-union-cycle summaries at debug level.
 pub fn print_edgelist_and_mucs<GH>(graph: &Graph<GH>)  
 where Graph<GH>
 : GetEdgeListDebugger 
@@ -65,9 +65,10 @@ pub struct Graph<GH> {
     pub(crate) nodes_to_mucs:   MucIdMap,
     pub(crate) edges:           Edges,
     pub(crate) mucs:            Vec<MinimumUnionCycle<GH>>,
-    pub(crate) mcb:             MinimumCycleBasis,
+    pub(crate) mcb:             std::sync::RwLock<MinimumCycleBasis>,
     pub(crate) visit_markers:   VisitMarkers,
     pub(crate) bc_computed:     bool,
+    pub(crate) muc_index_current: bool,
     pub(crate) scores:          BetweennessScores,
     pub(crate) graph_name:      String,
 }
@@ -79,11 +80,67 @@ impl<GH> NumNodes for Graph<GH> {
     }
 }
 
+impl<GH> MappedNodes for Graph<GH> {
+    fn mapped_nodes(&self) -> Vec<NodeId> {
+        self.nodes_map.mapped_nodes()
+    }
+}
+
+impl<GH> GetNodeIdRange for Graph<GH> {
+    fn nodeid_range(&self) -> Vec<NodeId> {
+        self.nodes_map.nodeid_range()
+    }
+}
+
+impl<GH> HasMapForNode for Graph<GH> {
+    fn has_map_for_node(&self, node: NodeId) -> bool {
+        self.nodes_map.has_map_for_node(node)
+    }
+}
+
+impl<GH> GetLimitedNodeIdRange for Graph<GH> {
+    fn limited_nodeid_range(&self, cap: Option<usize>) -> Vec<NodeId> {
+        self.nodes_map.limited_nodeid_range(cap)
+    }
+}
+
 impl<GH> Graph<GH> 
 where GH: BccGraphHashInterface
 {
     delegate_to_neighbors_map!{}
-    delegate_to_edges!{}
+
+    delegate! {
+        to self.edges {
+            #[call(len)]
+            pub fn num_edges(&self) -> usize;
+
+            pub fn connects(&self, src: NodeId, dst: NodeId) -> bool;
+
+            pub fn edges_to_node(&self, src: NodeId) -> Vec<Edge>;
+
+            pub fn edges_from_node(&self, src: NodeId) -> Vec<Edge>;
+        }
+    }
+
+    pub fn has_edge(&self, edge: &Edge) -> bool {
+        HasEdge::has_edge(self, edge)
+    }
+
+    pub fn clear_edges(&mut self) {
+        self.edges.clear();
+        for node in self.nodes_map.nodeid_range() {
+            self.nodes_map.set_neighbors(node, Vec::new());
+        }
+        self.bc_computed = false;
+        self.muc_index_current = false;
+    }
+
+    pub fn unlink_all_edges_between(&mut self, src: NodeId, dst: NodeId) {
+        let edge = Edge::new(src, dst);
+        if let Err(error) = self.remove_edge(&edge) {
+            error!("could not unlink {edge:?}: {error:?}");
+        }
+    }
 
     #[inline] pub fn debug_all(&self) -> bool {
         true
@@ -133,7 +190,7 @@ impl<GH> GetEdges for Graph<GH> {
 impl<GH> HasEdge for Graph<GH> {
 
     fn has_edge(&self, e: &Edge) -> bool {
-        self.edges.has_edge(e)
+        self.edges.connects(e.src, e.dst)
     }
 }
 
@@ -168,9 +225,10 @@ impl<GH> CreateNamedEmpty for Graph<GH> {
             nodes_to_mucs:   MucIdMap::empty_mapped(nodes_to_mucs_name),
             edges:           Edges::empty(edges_name),
             mucs:            vec![],
-            mcb:             MinimumCycleBasis::empty(),
+            mcb:             std::sync::RwLock::new(MinimumCycleBasis::empty()),
             visit_markers:   VisitMarkers::empty_mapped(visit_markers_name),
             bc_computed:     false,
+            muc_index_current: false,
             scores:          BetweennessScores::empty_mapped(scores_name),
             graph_name:      name.to_string(),
         }
@@ -186,7 +244,7 @@ impl<GH> GetNodesToMucs for Graph<GH> {
 
 impl<GH> GetMucs<GH> for Graph<GH> {
 
-    fn get_mucs<'a>(&'a self) -> &Vec<MinimumUnionCycle<GH>> {
+    fn get_mucs(&self) -> &Vec<MinimumUnionCycle<GH>> {
         &self.mucs
     }
 }
@@ -194,9 +252,6 @@ impl<GH> GetMucs<GH> for Graph<GH> {
 impl<GH> fmt::Debug for Graph<GH> 
 where GH: BccGraphHashInterface 
 {
-    //TODO: how should we handle the unwrapping
-    //done here?
-    //
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 
         let binding = f.debug_struct("Graph");
@@ -220,7 +275,6 @@ where GH: BccGraphHashInterface
         builder.field("mcb",                 &self.mcb);
         builder.field("bc_computed",         &self.bc_computed);
         builder.field("scores",              &self.scores.len());
-        builder.field("scores",              &self.scores.len());;
 
         builder.finish_non_exhaustive()
     }
@@ -236,9 +290,26 @@ impl<GH> From<GraphMock> for Graph<GH> {
 
         let mut g = Graph::empty(&name);
 
-        mock.fill(&mut g);
+        let (num_nodes, edges) = mock.nodes_and_edges();
+        g.init_size(num_nodes);
+        for &(src, dst) in edges {
+            g.insert_edge_if_absent(&Edge::new_with_ids(src, dst));
+        }
 
         g
+    }
+}
+
+#[cfg(test)]
+mod mock_tests {
+    use super::*;
+
+    #[test]
+    fn built_in_mock_conversion_preserves_the_self_loop() {
+        let graph = Graph::<()>::from(GraphMock::Paper);
+        assert_eq!(graph.num_nodes(), 9);
+        assert_eq!(graph.num_edges(), 9);
+        assert!(graph.has_edge(&Edge::new_with_ids(0, 0)));
     }
 }
 

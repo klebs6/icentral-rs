@@ -2,7 +2,6 @@
 crate::ix!();
 
 pub struct BrandesIterationWorkspace {
-    name:              String,
     stack:             NodeIdStack,
     queue:             NodeIdQueue,
     parents:           ParentsMap,
@@ -27,7 +26,6 @@ impl BrandesIterationWorkspace {
         let pair_dependencies_name = name![name, "pair_dependencies"];
 
         let mut x = Self {
-            name:               name.to_owned(),
             stack:              NodeIdStack::empty(stack_name),
             queue:              NodeIdQueue::empty(queue_name),
             parents:            ParentsMap::new(len, parents_name),

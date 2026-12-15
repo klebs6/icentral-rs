@@ -27,6 +27,7 @@ impl ConnVertexMap {
     }
 
     pub fn clear(&mut self) {
+        debug!("clearing ConnVertexMap {} with {} entries", self.name, self.data.len());
         self.data.clear()
     }
 

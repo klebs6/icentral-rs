@@ -9,3 +9,4 @@ x!{brandes_delta_iter_workspace}
 x!{brandes_iter_with_graph_workspace}
 x!{brandes_hash}
 x!{brandes_iter_hash_workspace}
+x!{brandes_graph}

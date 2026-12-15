@@ -22,6 +22,18 @@ impl Named for SubGraph {
     }
 }
 
+impl MappedNodes for SubGraph {
+    fn mapped_nodes(&self) -> Vec<NodeId> {
+        self.nodes_map.mapped_nodes()
+    }
+}
+
+impl GetNodeIdRange for SubGraph {
+    fn nodeid_range(&self) -> Vec<NodeId> {
+        self.nodes_map.nodeid_range()
+    }
+}
+
 impl NumNodes for SubGraph {
 
     fn num_nodes(&self) -> usize {

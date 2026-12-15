@@ -9,28 +9,13 @@ pub trait FindBridgeEdges {
 impl<G: FindBiconnectedComponent> 
 FindBridgeEdges for G {
 
-    /// the single edge in a size 2 bcc is a bridge
-    ///
     fn find_bridge_edges<GH: BccGraphHashInterface>(&mut self) -> Vec<Edge> {
-        
-        let mut out_vec = vec![];
-
-        let mut bcc_vec: Vec<GH> = vec![];
-
-        self.find_bicon_component(&mut bcc_vec);
-
-        for i in 0..bcc_vec.len() {
-
-            if bcc_vec[i].num_nodes() == 2 {
-
-                let mut e: Edge = Edge::default();
-
-                e = *bcc_vec[i].edges().iter().nth(0).unwrap();
-
-                out_vec.push(e);
-            }
-        }
-
-        out_vec
+        let mut blocks = Vec::<GH>::new();
+        self.find_bicon_component(&mut blocks);
+        blocks
+            .into_iter()
+            .filter(|block| block.num_nodes() == 2 && block.num_edges() == 1)
+            .filter_map(|block| block.edges().iter().next().copied())
+            .collect()
     }
 }

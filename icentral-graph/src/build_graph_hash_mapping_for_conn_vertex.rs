@@ -9,50 +9,20 @@ where GH: InsertNode + InsertEdge + CreateNamedEmpty
         gh:         &mut GH,
         bfs_source: NodeId,
         conn_vert:  NodeId,
-        item:       (NodeId, &Vec<NodeId>),
-        muc_id:     MinimumUnionCycleId) 
-    -> Result<(),BetweennessCentralityError> 
-    {
-        let visit_markers_name = name![self.name(), "build_graphhash_mapping_for_conn_vertex_step::visit_markers"];
-
-        let mut visit_markers = VisitMarkers::new(
-            self.num_nodes(), 
-            visit_markers_name
-        );
-
-        visit_markers.visit(bfs_source);
-        visit_markers.visit(conn_vert);
-
-        let queue_name = name![
-            self.name(),
-            "build_graphhash_mapping_for_conn_vertex_step::queue"
-        ];
-
-        let mut queue = NodeIdQueue::empty(queue_name);
-
-        queue.enqueue(bfs_source);
-
-        while let Some(node) = queue.dequeue() {
-
-            gh.insert_node(node);
-
-            let nbrs = self.neighbors(node);
-
-            for &bfs_nbr in nbrs.iter() {
-
-                if visit_markers.unvisited(bfs_nbr) {
-
-                    queue.enqueue(bfs_nbr);
-
-                    visit_markers.visit(bfs_nbr);
-
-                    if bfs_nbr != conn_vert {
-                        gh.insert_edge(&Edge::new(node, bfs_nbr));
-                    }
+        _item:      (NodeId, &Vec<NodeId>),
+        _muc_id:    MinimumUnionCycleId,
+    ) -> Result<(), BetweennessCentralityError> {
+        let mut visited = HashSet::from([bfs_source, conn_vert]);
+        let mut pending = vec![bfs_source];
+        gh.insert_node(bfs_source);
+        while let Some(node) = pending.pop() {
+            for neighbor in self.neighbors(node) {
+                if visited.insert(neighbor) {
+                    gh.insert_edge(&Edge::new(node, neighbor))?;
+                    pending.push(neighbor);
                 }
             }
         }
-
         Ok(())
     }
 

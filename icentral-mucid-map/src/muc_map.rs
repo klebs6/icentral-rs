@@ -15,6 +15,10 @@ pub struct MucIdMap {
 
 impl MucIdMap {
 
+    pub fn get(&self, node: NodeId) -> Option<MinimumUnionCycleId> {
+        self.data.get(node).copied()
+    }
+
     pub fn len(&self) -> usize {
         self.data.len()
     }

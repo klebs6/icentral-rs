@@ -7,6 +7,12 @@ pub struct AllPairsDistances {
     data: MaybeIndexedMap<DistanceMap>,
 }
 
+impl Named for AllPairsDistances {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
+    }
+}
+
 impl Default for AllPairsDistances {
 
     fn default() -> Self {
@@ -22,18 +28,13 @@ impl AllPairsDistances {
 
         debug!("creating new AllPairsdistances named {} of len: {}", name, len);
 
-        let mut data = MaybeIndexedMap::empty_indexed();
-
-        data.reserve(len);
-
-        for idx in 0..len {
-
-            let my_distances_name = name![name, format!("distances_at_idx_{}",idx)];
-
-            let distances = DistanceMap::new(len, my_distances_name);
-
-            data.set(nodeid![idx],distances);
-        }
+        let rows = (0..len)
+            .map(|index| {
+                let row_name = name![name, format!("distances_at_idx_{}", index)];
+                DistanceMap::new(len, row_name)
+            })
+            .collect();
+        let data = MaybeIndexedMap::Indexed(rows);
 
         Self {
             name: name.to_owned(),

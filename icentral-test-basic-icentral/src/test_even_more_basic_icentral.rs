@@ -1,46 +1,36 @@
 // ---------------- [ File: icentral-test-basic-icentral/src/test_even_more_basic_icentral.rs ]
 crate::ix!();
 
-#[test] fn test_even_more_basic_icentral() -> Result<(), BetweennessCentralityError> {
+#[test]
+fn deleting_an_edge_of_a_cycle_preserves_half_unit_dependencies(
+) -> Result<(), icentral_errors::BetweennessCentralityError> {
+    use icentral_alg::icentral;
+    use icentral_component::Component;
+    use icentral_edge::Edge;
+    use icentral_edges::InsertEdge;
+    use icentral_graph::Graph;
+    use icentral_graph_hash::GraphHash;
+    use icentral_nodeid::NodeId;
+    use icentral_operation::Operation;
+    use icentral_scores::BetweennessScores;
+    use renew_traits::CreateNamedEmpty;
+    use std::sync::{Arc, Mutex};
 
-    let start = Instant::now();
-
-    setup_test_logger![];
-
-    info!("Testing [iCentral] ... ");
-
-    let mut graph = Graph::from(GraphMock::Paper); debug!("graph: {:#?}", graph);
-
-    let e: Edge = Edge::new_with_ids(3,4);
-
-    let mut component = Component::new_from_graph_ref(
-        &graph, 
-        "test_basic_icentral::component"
-    );
-
-    debug!("component: {:#?}", component);
-
-    let mut delta_bc_of_vertices = BetweennessScores::new(
-        component.num_nodes(), 
-        "test_basic_icentral::delta_bc_of_vertices"
-    );
-
-    let num_threads = 1;
-
+    let mut graph = Graph::<GraphHash>::empty("four-vertex cycle");
+    for (u, v) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+        graph.insert_edge(&Edge::new_with_ids(u, v))?;
+    }
+    let component = Component::new_from_graph_ref(&graph, "whole graph");
+    let mut delta = BetweennessScores::new(4, "deletion deltas");
     icentral(
-        num_threads, 
-        &mut delta_bc_of_vertices, 
-        arcmut![component], 
-        e, 
-        None
-    );
+        1,
+        &mut delta,
+        Arc::new(Mutex::new(component)),
+        Edge::new_with_ids(0, 3),
+        Some(Operation::Deletion),
+    )?;
 
-    debug!("delta_bc_of_vertices: {:?}",delta_bc_of_vertices);
-
-    let elapsed = Instant::now() - start;
-
-    info!("elapsed: {:?}", elapsed);
-
+    let actual = [0, 1, 2, 3].map(|i| delta.score_for_node(NodeId::from(i)));
+    assert_eq!(actual, [-0.5, 1.5, 1.5, -0.5]);
     Ok(())
-
 }

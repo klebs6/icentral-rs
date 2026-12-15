@@ -22,6 +22,7 @@ impl<GH> SubGraphMap<GH> {
     }
 
     pub fn clear(&mut self) {
+        debug!("clearing SubGraphMap {} with {} entries", self.name, self.data.len());
         self.data.clear()
     }
 

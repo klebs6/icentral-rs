@@ -37,3 +37,9 @@ keywords = [
 license = "MIT OR Apache-2.0"
 name = "icentral-bridge-edges"
 version = "0.1.1"
+
+[dev-dependencies]
+icentral-graph = { path = "../icentral-graph" }
+icentral-graph-hash = { path = "../icentral-graph-hash" }
+renew-traits = "0.1.0"
+icentral-nodeid = { path = "../icentral-nodeid" }

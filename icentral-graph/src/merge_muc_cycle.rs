@@ -5,7 +5,8 @@ impl<GH> MergeMucCycle<GH> for Graph<GH>
 
 where GH
 : GetConnectedComponentSizes
-+ ExtendWith<GH>
++ CreateNamedEmpty
++ ExtendWith<GH, Error = BetweennessCentralityError>
 + GetEdges
 + GetNeighborsForNode
 + GetNodeIdRange
@@ -25,15 +26,13 @@ where GH
         muc:   &mut MinimumUnionCycle<GH>,
         cycle: &Cycle)  {
         
-        for i in 0..cycle.num_edges() {
-
-            let mut src: NodeId = cycle[i].src;
-            let mut dst: NodeId = cycle[i].dst;
-
-            muc.insert_edge(&Edge::new(src, dst));
-
-            self.nodes_to_mucs.set_mucid_for_node(src, muc.id());
-            self.nodes_to_mucs.set_mucid_for_node(dst, muc.id());
+        if let Err(error) = muc.try_insert_cycle(cycle) {
+            error!("could not merge a cycle into MUC {}: {error:?}", muc.id());
+            return;
+        }
+        for edge in cycle.edges() {
+            self.nodes_to_mucs.set_mucid_for_node(edge.src, muc.id());
+            self.nodes_to_mucs.set_mucid_for_node(edge.dst, muc.id());
         }
     }
 }

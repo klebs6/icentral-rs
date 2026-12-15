@@ -113,15 +113,20 @@ impl Component {
             #[call(num_nodes)]
             pub fn num_nodes(&self) -> usize;
 
-            pub fn insert_edge_between_nodes(&mut self, src: NodeId, dst: NodeId);
+            pub fn insert_edge_between_nodes(&mut self, src: NodeId, dst: NodeId)
+                -> Result<(), BetweennessCentralityError>;
 
-            pub fn insert_edge(&mut self, edge: &Edge);
+            pub fn insert_edge(&mut self, edge: &Edge) -> Result<(), BetweennessCentralityError>;
 
             pub fn find_single_source_shortest_paths(
                 &self, 
                 s: NodeId) 
             -> Result<DistanceMap,BetweennessCentralityError>;
         }
+    }
+
+    pub fn clear_articulation_points(&mut self) {
+        self.articulation_point_map.clear();
     }
 
     pub fn remap_articulation_point_map(&mut self) {
@@ -131,7 +136,7 @@ impl Component {
 
         for (k,v) in self.articulation_point_map.iter() {
 
-            let new_v: NodeId = self.label_map_outin(*k);
+            let new_v: NodeId = self.label_map_outin(k);
 
             new_articulation_point_map.map_articulation_point(new_v,v);
         }
@@ -148,6 +153,7 @@ impl fmt::Debug for Component {
         let mut builder = binding;
 
         builder
+            .field("name", &self.name)
             .field("subgraph",  &self.subgraph.debug_without_nodes())
             .field("comp_type", &self.comp_type);
 
@@ -164,5 +170,27 @@ impl fmt::Debug for Component {
         }
 
         builder.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_projects_and_clears_articulation_weights() {
+        let graph = SubGraph::empty("empty graph");
+        let whole = Component::new_from_graph_ref(&graph, "graph component");
+        assert_eq!(whole.ty(), CompType::Graph);
+        assert_eq!(whole.num_nodes(), 0);
+        let mut block = Component::new_biconnected("edge block");
+        assert_eq!(block.ty(), CompType::BiconnectedComponent);
+
+        let node = NodeId::from(0);
+        block.map_articulation_point(node, &vec![2, 4]);
+        assert!(block.has_articulation_point(node));
+        assert_eq!(block.articulation_point_map_iter().collect::<Vec<_>>(), vec![(node, &vec![2, 4])]);
+        block.clear_articulation_points();
+        assert!(!block.has_articulation_point(node));
     }
 }

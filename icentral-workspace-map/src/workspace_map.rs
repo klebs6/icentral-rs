@@ -33,23 +33,14 @@ impl WorkspaceMap {
     }
 
     pub fn new(graph_len: usize, name: &str) -> Self {
-
-        let mut data = MaybeIndexedMap::empty_indexed();
-
-        data.reserve(graph_len);
-
-        for idx in 0..graph_len {
-
-            let name = format!["workspace_for_{}",nodeid![idx]];
-
-            let workspace = ICentralWorkspace::new_init_all(graph_len, &name);
-
-            data.set(nodeid![idx], workspace);
-        }
+        let workspaces = (0..graph_len).map(|idx| {
+            let name = format!("{name}::source_{idx}");
+            ICentralWorkspace::new_init_all(graph_len, &name)
+        });
 
         Self { 
             name: name.to_owned(),
-            data 
+            data: MaybeIndexedMap::Indexed(workspaces.collect()),
         }
     }
 
@@ -74,34 +65,27 @@ impl WorkspaceMap {
     }
 
     pub fn set_workspace_for_node(&mut self, node: NodeId, val: ICentralWorkspace) {
-        self.data[node] = val;
+        self.data.set(node, val);
     }
 
-    /*
-    pub fn reinit(&mut self, graph_len: usize) {
-        self.data.reserve(graph_len);
-        self.data.refill(graph_len,ICentralWorkspace::new_init_all(graph_len));
-    }
-    */
-
-    /// this could possibly be parallelized in the
-    /// future
-    ///
     pub fn bbfs(&mut self, 
         config:    Option<BBFSConfig>, 
         component: &Component)
     {
-        for node in NodeIdRange::new(0,self.len()) {
+        self.try_bbfs(config, component).expect("workspace forward traversal failed");
+    }
 
+    pub fn try_bbfs(&mut self, config: Option<BBFSConfig>, component: &Component)
+        -> Result<(), BetweennessCentralityError>
+    {
+        debug!("running forward traversals for {} sources in {}", self.len(), self.name);
+        for node in self.data.nodeid_range() {
             let workspace = self.workspace_mut(node);
-
-            bbfs(
-                None, 
-                workspace, 
-                component, 
-                node 
-            );
+            workspace.init_all(component.num_nodes());
+            workspace.init_new(component.num_nodes());
+            bbfs(source_config(config.as_ref()), workspace, component, node)?;
         }
+        Ok(())
     }
 
     /// this could possibly be parallelized in the
@@ -112,24 +96,59 @@ impl WorkspaceMap {
         config:    Option<BBFSConfig>, 
         component: &mut Component)
     {
-        for node in NodeIdRange::new(0,self.len()) {
+        self.try_bbfs_rbfs(scores, config, component).expect("workspace reverse traversal failed");
+    }
 
-            let workspace = self.workspace_mut(node);
-
-            bbfs(
-                None, 
-                workspace, 
-                component, 
-                node 
-            );
-
+    pub fn try_bbfs_rbfs(
+        &mut self,
+        scores: &mut BetweennessScores,
+        config: Option<BBFSConfig>,
+        component: &mut Component,
+    ) -> Result<(), BetweennessCentralityError> {
+        self.try_bbfs(config, component)?;
+        for node in self.data.nodeid_range() {
             rbfs(
-                scores, 
-                component, 
-                node, 
-                workspace, 
-                None,
-            );
+                scores,
+                component,
+                node,
+                self.workspace_mut(node),
+                Some(RbfsOperation::Addition),
+            )?;
         }
+        Ok(())
+    }
+}
+
+fn source_config(config: Option<&BBFSConfig>) -> Option<BBFSConfig> {
+    config.filter(|config| config.handle_new_sigmas())
+        .map(|config| BBFSConfig::new_rbfs_d1(config.edge()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use icentral_edge::Edge;
+    use icentral_edges::InsertEdge;
+    use icentral_graph_hash::GraphHash;
+    use renew_traits::CreateNamedEmpty;
+
+    #[test]
+    fn dense_workspaces_reuse_forward_traversal_and_accumulate_scores() {
+        let mut graph = GraphHash::empty("path");
+        graph.insert_edge(&Edge::new_with_ids(0, 1)).unwrap();
+        graph.insert_edge(&Edge::new_with_ids(1, 2)).unwrap();
+        let mut component = Component::new_from_graph_ref(&graph, "path");
+        let mut workspaces = WorkspaceMap::new(3, "test");
+        let middle = NodeId::from(1);
+
+        assert!(workspaces.has_workspace(middle));
+        for _ in 0..2 {
+            workspaces.try_bbfs(None, &component).unwrap();
+            assert_eq!(workspaces.workspace_ref(middle).stack_len(), 3);
+            assert_eq!(workspaces.workspace_ref(middle).distance(NodeId::from(0)), 1.0);
+        }
+        let mut scores = BetweennessScores::new(3, "test");
+        workspaces.try_bbfs_rbfs(&mut scores, None, &mut component).unwrap();
+        assert_eq!([0, 1, 2].map(|v| scores.score_for_node(NodeId::from(v))), [0.0, 1.0, 0.0]);
     }
 }

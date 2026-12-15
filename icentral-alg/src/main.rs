@@ -1,68 +1,46 @@
 // ---------------- [ File: icentral-alg/src/main.rs ]
-use icentral_graph_hash::*;
-use icentral_alg::*;
-use icentral_3p::*;
+use std::ffi::OsString;
+use std::process::ExitCode;
 
-//-------------------------------------------[icentral/src/main.cc]
+const USAGE: &str = "Usage: icentral <graph-file> <scores-file> [worker-count]";
 
-pub fn main() -> Result<(),()> {
-
-    #[cfg(target_feature = "mpi")]
-    {
-        let mut i: i32 = 0;
-
-        let mut status: MPI_Status = unsafe { std::mem::zeroed() };
-
-        let mut str_message: [i8; 100] = [0; 100];
-
-        let universe = mpi::initialize().unwrap();
-        let world    = universe.world();
-        let size     = world.size();
-        let rank     = world.rank();
-
-        //    sprintf(str_message, "Hello world from process %d of %d", rank, size);
-        //    int cnt=strlen(str_message)+1;
-        //    if(rank!=0) MPI_Send(str_message, cnt, MPI_CHAR, 0, 0, MPI_COMM_WORLD);
-        //    if(rank==0)
-        //    {
-        //        for(i=1;i<size;i++)
-        //        {
-        //            MPI_Recv(str_message, 100, MPI_CHAR, MPI_ANY_SOURCE, MPI_ANY_TAG, MPI_COMM_WORLD, &status);
-        //
-        //            // If we need to receive messages in order, we should do this instead:
-        //            //MPI_Recv(str_message, 100, MPI_CHAR, i, MPI_ANY_TAG, MPI_COMM_WORLD, &status);
-        //
-        //            printf("%s", str_message);
-        //        }
-        //    }
-
-        //    if(rank == 0) {
-        //        vector<double> vv;
-        //        vv.push_back(10);
-        //        vv.push_back(20);
-        //        MPI_Send(&vv[0], vv.len(), MPI_DOUBLE, 1, 0, MPI_COMM_WORLD);
-        //        
-        //        vector<pair<unsigned int, unsigned int> > vvp;
-        //        vvp.push_back(make_pair(20, 17));
-        //        vvp.push_back(make_pair(25, 27));
-        //        MPI_Send(&vvp[0], vvp.len()*sizeof(pair<unsigned int, unsigned int>), MPI_CHAR, 1, 0, MPI_COMM_WORLD);
-        //    }
-        //    if(rank == 1) {
-        //        vector<double> vv;
-        //        vv.resize(2);
-        //        MPI_Recv(&vv[0], vv.len(), MPI_DOUBLE, 0, MPI_ANY_TAG, MPI_COMM_WORLD, &status);
-        //        printf("%f, %f", vv[0], vv[1]);
-        //        vector<pair<unsigned int, unsigned int> > vvp;
-        //        vvp.resize(2);
-        //        MPI_Recv(&vvp[0], vvp.len()*sizeof(pair<unsigned int, unsigned int>), MPI_CHAR, 0, MPI_ANY_TAG, MPI_COMM_WORLD, &status);
-        //        printf("%u %u %u %u", vvp[0].first, vvp[0].second, vvp[1].first, vvp[1].second);
-        //        
-        //    }
-
-        kdd_exp_main::<GraphHash>(rank, size, &world);
-
+fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let graph = args.next().ok_or_else(|| USAGE.to_owned())?;
+    if graph == "-h" || graph == "--help" {
+        println!("{USAGE}");
         return Ok(());
     }
+    let output = args.next().ok_or_else(|| USAGE.to_owned())?;
+    let workers = match args.next() {
+        Some(value) => value
+            .into_string()
+            .ok()
+            .and_then(|value| value.parse::<i32>().ok())
+            .filter(|&value| value > 0)
+            .ok_or_else(|| "worker count must be a positive integer".to_owned())?,
+        None => std::thread::available_parallelism()
+            .ok()
+            .and_then(|available| i32::try_from(available.get()).ok())
+            .unwrap_or(1),
+    };
+    if args.next().is_some() {
+        return Err(USAGE.to_owned());
+    }
+    let graph = graph
+        .into_string()
+        .map_err(|_| "graph path must be valid UTF-8".to_owned())?;
+    let output = output
+        .into_string()
+        .map_err(|_| "scores path must be valid UTF-8".to_owned())?;
+    icentral_alg::run_parallel_brandes(graph, output, workers).map_err(|error| format!("{error:?}"))
+}
 
-    panic!("no mpi!");
+fn main() -> ExitCode {
+    match run(std::env::args_os().skip(1)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
 }

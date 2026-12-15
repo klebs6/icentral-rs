@@ -48,31 +48,17 @@ impl<T: Clone> GetNodeIdRange for MaybeIndexedMap<T> {
     fn nodeid_range(&self)
     -> Vec<NodeId>
     {
-        let keys = self.keys();
-
-        let len = keys.len();
-
-        keys[0..len].into_iter().cloned().collect()
+        self.keys()
     }
 }
 
 impl<T: Clone> GetLimitedNodeIdRange for MaybeIndexedMap<T> {
 
-    fn limited_nodeid_range(&self, cap: Option<usize>) 
-    -> Vec<NodeId>
-    {
-        match cap {
-            None => {
-                self.nodeid_range()
-            }
-            Some(n) => {
-
-                let keys = self.keys();
-
-                let top  = min(n,keys.len());
-
-                keys[0..top].into_iter().cloned().collect()
-            }
+    fn limited_nodeid_range(&self, cap: Option<usize>) -> Vec<NodeId> {
+        let limit = cap.unwrap_or(self.len());
+        match self {
+            Self::Indexed(values) => (0..limit.min(values.len())).map(NodeId::from).collect(),
+            Self::Mapped(values) => values.keys().take(limit).copied().collect(),
         }
     }
 }
@@ -99,6 +85,26 @@ impl<T: Clone> MaybeIndexedMap<T> {
         Self::Indexed(vec![])
     }
 
+    /// Insert or replace a key, switching to sparse storage if the key leaves a gap.
+    pub fn insert(&mut self, node: NodeId, value: T) {
+        match self {
+            Self::Indexed(values) if node.val() < values.len() => values[node.val()] = value,
+            Self::Indexed(values) if node.val() == values.len() => values.push(value),
+            Self::Indexed(values) => {
+                let mut mapped: HashMap<_, _> = std::mem::take(values)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, old)| (NodeId::from(index), old))
+                    .collect();
+                mapped.insert(node, value);
+                *self = Self::Mapped(mapped);
+            }
+            Self::Mapped(values) => {
+                values.insert(node, value);
+            }
+        }
+    }
+
     pub fn empty_mapped() -> Self {
         Self::Mapped(HashMap::new())
     }
@@ -118,35 +124,94 @@ impl<T: Clone> MaybeIndexedMap<T> {
         }
     }
 
+    pub fn get(&self, node: NodeId) -> Option<&T> {
+        match self {
+            Self::Indexed(values) => values.get(node.val()),
+            Self::Mapped(values) => values.get(&node),
+        }
+    }
+
+    pub fn get_mut(&mut self, node: NodeId) -> Option<&mut T> {
+        match self {
+            Self::Indexed(values) => values.get_mut(node.val()),
+            Self::Mapped(values) => values.get_mut(&node),
+        }
+    }
+
+    /// Borrow a contiguous range from the indexed representation.
+    pub fn get_range(&self, range: Range<NodeId>) -> Option<&[T]> {
+        match self {
+            Self::Indexed(values) => values.get(range.start.val()..range.end.val()),
+            Self::Mapped(_) => None,
+        }
+    }
+
+    /// Mutably borrow a contiguous range from the indexed representation.
+    pub fn get_range_mut(&mut self, range: Range<NodeId>) -> Option<&mut [T]> {
+        match self {
+            Self::Indexed(values) => values.get_mut(range.start.val()..range.end.val()),
+            Self::Mapped(_) => None,
+        }
+    }
+
+    /// Copy the entries from `other`, replacing equal keys.
     pub fn extend(&mut self, other: &MaybeIndexedMap<T>) {
-        match (self,other) {
-            (MaybeIndexedMap::Mapped(ref mut m1), MaybeIndexedMap::Mapped(ref m2)) => {
-                m1.extend(m2.clone());
+        if let Self::Indexed(values) = self {
+            match other {
+                Self::Indexed(other_values) => {
+                    let shared = values.len().min(other_values.len());
+                    values[..shared].clone_from_slice(&other_values[..shared]);
+                    values.extend_from_slice(&other_values[shared..]);
+                    return;
+                }
+                Self::Mapped(other_values)
+                    if other_values.keys().all(|id| id.val() < values.len()) =>
+                {
+                    for (&id, value) in other_values {
+                        values[id.val()] = value.clone();
+                    }
+                    return;
+                }
+                Self::Mapped(_) => {}
             }
-            _ => {
-                panic!("this should probably not be supported because it implies we may be mixing apples with oranges");
-            }
+        }
+
+        if let Self::Indexed(values) = self {
+            let mapped = std::mem::take(values)
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| (NodeId::from(index), value))
+                .collect();
+            *self = Self::Mapped(mapped);
+        }
+        if let Self::Mapped(values) = self {
+            values.extend(other.iter().map(|(id, value)| (id, value.clone())));
         }
     }
 
     pub fn contains(&self, node: NodeId) -> bool {
-        match self {
-            MaybeIndexedMap::Indexed(v) => {
-                v.len() > node.val()
-            }
-            MaybeIndexedMap::Mapped(m) => {
-                m.contains_key(&node)
-            }
-        }
+        self.get(node).is_some()
     }
 
+    /// Remove a node without changing the identities of remaining nodes.
     pub fn remove(&mut self, node: NodeId) {
         match self {
-            MaybeIndexedMap::Indexed(v) => {
-                v.remove(node.val());
+            Self::Indexed(values) if node.val() < values.len() => {
+                if node.val() == values.len() - 1 {
+                    values.pop();
+                } else {
+                    let remaining = std::mem::take(values)
+                        .into_iter()
+                        .enumerate()
+                        .filter(|&(index, _)| index != node.val())
+                        .map(|(index, value)| (NodeId::from(index), value))
+                        .collect();
+                    *self = Self::Mapped(remaining);
+                }
             }
-            MaybeIndexedMap::Mapped(m) => {
-                m.remove(&node);
+            Self::Indexed(_) => {}
+            Self::Mapped(values) => {
+                values.remove(&node);
             }
         }
     }
@@ -173,32 +238,17 @@ impl<T: Clone> MaybeIndexedMap<T> {
         }
     }
 
+    /// Replace the entries with the dense keys `0..len` using the same storage representation.
     pub fn refill(&mut self, len: usize, val: T) {
-
-        self.clear();
-
         match self {
-            MaybeIndexedMap::Indexed(v) => {
-
-                trace!("refilling Indexed Map");
-                v.reserve(1);
-
-                v.resize(len,val);
+            Self::Indexed(values) => {
+                values.clear();
+                values.resize(len, val);
             }
-            MaybeIndexedMap::Mapped(m) => {
-
-                let additional = len - m.len();
-
-                trace!(
-                    "refilling KV Mapped Map, len: {}. m.len(): {}, additional: {}", 
-                    len, 
-                    m.len(),
-                    additional
-                );
-
-                m.reserve(additional);
-
-                m.values_mut().for_each(|v| *v = val.clone());
+            Self::Mapped(values) => {
+                values.clear();
+                values.reserve(len);
+                values.extend((0..len).map(|index| (NodeId::from(index), val.clone())));
             }
         }
     }
@@ -226,11 +276,15 @@ impl<T: Clone> MaybeIndexedMap<T> {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn keys(&self) -> Vec<NodeId> 
     {
         match self {
             MaybeIndexedMap::Indexed(v) => (0..v.len()).map(|x| nodeid![x]).collect(),
-            MaybeIndexedMap::Mapped(m)  => m.keys().cloned().collect(),
+            MaybeIndexedMap::Mapped(m)  => m.keys().copied().collect(),
         }
     }
 }
@@ -268,15 +322,7 @@ impl<T: Clone + Default> IndexMut<NodeId> for MaybeIndexedMap<T> {
             MaybeIndexedMap::Indexed(ref mut v) => {
                 &mut v[idx.val()]
             }
-            MaybeIndexedMap::Mapped(ref mut m) => {
-
-                //autovivify
-                if m.get(&idx).is_none() {
-                    m.insert(idx, T::default());
-                }
-
-                m.get_mut(&idx).unwrap()
-            }
+            MaybeIndexedMap::Mapped(ref mut m) => m.entry(idx).or_default(),
         }
     }
 }
@@ -286,28 +332,14 @@ impl<T: Clone> Index<Range<NodeId>> for MaybeIndexedMap<T> {
     type Output = [T];
 
     fn index(&self, range: Range<NodeId>) -> &Self::Output {
-        match self {
-            MaybeIndexedMap::Indexed(ref v) => {
-                &v.as_slice()[range.start.val()..range.end.val()]
-            }
-            MaybeIndexedMap::Mapped(ref m) => {
-                unimplemented!();
-            }
-        }
+        self.get_range(range).expect("range indexing requires a valid contiguous range in indexed storage")
     }
 }
 
 impl<T: Clone> IndexMut<Range<NodeId>> for MaybeIndexedMap<T> {
 
     fn index_mut(&mut self, range: Range<NodeId>) -> &mut Self::Output {
-        match self {
-            MaybeIndexedMap::Indexed(ref mut v) => {
-                &mut v.as_mut_slice()[range.start.val()..range.end.val()]
-            }
-            MaybeIndexedMap::Mapped(ref mut m) => {
-                unimplemented!();
-            }
-        }
+        self.get_range_mut(range).expect("range indexing requires a valid contiguous range in indexed storage")
     }
 }
 
@@ -321,7 +353,7 @@ impl MaybeIndexedMap<f64> {
                 }
             }
             MaybeIndexedMap::Mapped(m) => {
-                for (k,v) in m.iter_mut() {
+                for v in m.values_mut() {
                     *v /= 2.0;
                 }
             }

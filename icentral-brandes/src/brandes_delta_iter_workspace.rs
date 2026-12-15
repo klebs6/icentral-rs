@@ -66,7 +66,7 @@ impl BrandesDeltaIterWorkspace {
 
             for &w in nbr_vec.iter() {
 
-                if self.distance(w) < 0.0 {
+                if self.distance_is_infinite(w) {
 
                     self.enqueue(w);
 

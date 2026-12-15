@@ -58,7 +58,7 @@ impl<'m,T> Iterator for MappedIterator<'m,T> {
 
         let (i,a) = self.inner.next()?;
 
-        Some((i.clone(),a))
+        Some((*i,a))
     }
 }
 

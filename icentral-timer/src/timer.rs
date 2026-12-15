@@ -2,8 +2,8 @@
 crate::ix!();
 
 pub struct Timer {
-    start: RefCell<Instant>,
-    stop:  RefCell<Option<Instant>>,
+    start: Instant,
+    stop:  Option<Instant>,
 }
 
 impl Default for Timer {
@@ -13,8 +13,8 @@ impl Default for Timer {
         debug!("creating timer");
 
         Self {
-            start: RefCell::new(Instant::now()),
-            stop:  RefCell::new(None),
+            start: Instant::now(),
+            stop:  None,
         }
     }
 }
@@ -25,26 +25,43 @@ impl Timer {
         
         debug!("starting timer");
 
-        *self.start.borrow_mut() = Instant::now();
+        self.start = Instant::now();
+        self.stop = None;
     }
     
     pub fn stop(&mut self)  {
 
         debug!("stopping timer");
         
-        *self.stop.borrow_mut() = Some(Instant::now());
+        self.stop = Some(Instant::now());
     }
     
     pub fn interval(&mut self) -> Duration {
 
-        if self.stop.borrow().is_none() {
-            self.stop();
-        }
-        
-        let interval = self.stop.borrow().unwrap() - *self.start.borrow();
+        let interval = *self.stop.get_or_insert_with(Instant::now) - self.start;
 
         debug!("computed timer interval: {:?}", interval);
 
         interval
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interval_freezes_the_current_run_and_restart_clears_it() {
+        let mut timer = Timer::default();
+        assert!(timer.stop.is_none());
+        let first_run = timer.interval();
+        assert!(timer.stop.is_some());
+        assert_eq!(timer.interval(), first_run);
+
+        timer.start();
+        assert!(timer.stop.is_none());
+        timer.stop();
+        let second_run = timer.interval();
+        assert_eq!(timer.interval(), second_run);
     }
 }

@@ -1,93 +1,95 @@
 // ---------------- [ File: icentral-timing-update/src/timing_update_bc_mem_graph.rs ]
 crate::ix!();
-   
+
+/// Compare independent cached insertion trials against a common graph baseline.
 pub fn timing_update_bc_mem_graph<GH>(
-    graph:        &mut Graph<GH>,
-    edge_vec:     &mut Vec<Edge>,
-    num_sources:  i32,
-    algo_flag:    i32,
-    do_brandes:   Option<bool>,
-    brandes_time: Option<f64>) 
--> Result<(),BetweennessCentralityError> 
-where Graph<GH>: MappedNodes + GetNodeIdRange + CreateScoresVector + GetLimitedNodeIdRange
+    graph: &mut Graph<GH>,
+    edges: &mut Vec<Edge>,
+    num_sources: i32,
+    algo_flag: i32,
+    do_brandes: Option<bool>,
+    brandes_time: Option<f64>,
+) -> Result<(), BetweennessCentralityError>
+where
+    Graph<GH>: MappedNodes + GetNodeIdRange + CreateScoresVector + GetLimitedNodeIdRange,
 {
-    let mut brandes_time = Duration::default();
-
-    let do_brandes:      bool = do_brandes.unwrap_or(true);
-
-    let mut tm: Timer = Timer::default();
-
-    let mut scores = graph.create_scores_vector();
-    let mut tm_vec:      Vec<Duration> = vec![];
-    let mut speedup_vec: Vec<f64>      = vec![];
-
-    if do_brandes {
-
-        tm.start();
-
-        // fast_brandes_BC(graph, scores);
-        scores = brandes_bc(graph,None)?;
-
-        tm.stop();
-
-        brandes_time = tm.interval();
+    if num_sources != -1 && usize::try_from(num_sources).ok() != Some(graph.num_nodes()) {
+        return Err(BCError::DataMismatch {
+            msg: "cached update timing requires all sources".to_owned(),
+        });
+    }
+    if algo_flag != 1 {
+        return Err(BCError::DataMismatch {
+            msg: format!("unknown cached update algorithm {algo_flag}"),
+        });
+    }
+    if brandes_time.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
+        return Err(BCError::DataMismatch {
+            msg: "Brandes reference time must be finite and nonnegative".to_owned(),
+        });
+    }
+    if edges.is_empty() {
+        return Ok(());
     }
 
-    let num_nodes = graph.num_nodes();
+    let mut timer = Timer::default();
+    let (baseline, reference_seconds) = if do_brandes.unwrap_or(true) {
+        timer.start();
+        let baseline = brandes_bc(graph, None)?;
+        (baseline, Some(timer.interval().as_secs_f64()))
+    } else {
+        (graph.create_scores_vector(), brandes_time)
+    };
 
-    let mut component  = Component::new_from_graph_ref(&*graph, "timing_update_bc_mem_graph::component");
+    let component = Component::new_from_graph_ref(&*graph, "timed cached insertion");
+    let mut initial = WorkspaceMap::new(graph.num_nodes(), "timed cached paths");
+    initial.try_bbfs(None, &component)?;
 
-    let mut workspaces = WorkspaceMap::new(num_nodes, "timing_update_bc_mem_graph::workspaces");
-
-    workspaces.bbfs(None, &component);
-
-    graph.print_header();
-
-    debug!("Brandes_tm[{:.2?}]", brandes_time);
-
-    let mut bc_mem_workspace = BcMemWorkspace::empty("timing_update_bc_mem_graph::bc_mem_workspace");
-
-    for i in 0..edge_vec.len() {
-
-        let e: Edge = edge_vec[i];
-
-        tm.start();
-
-        update_bc_mem(
-            &mut bc_mem_workspace,
-            &mut scores, 
-            graph, 
-            e, 
-            &mut workspaces
-        );
-
-        tm.stop();
-
-        let e_time = tm.interval();
-
-        tm_vec.push(e_time);
-
-        let e_speedup: f64 = brandes_time.div_duration_f64(e_time);
-
-        speedup_vec.push(e_speedup);
-
-        debug!(
-            "e({:.6},{:.6})  tm[{:.2?}]  sup[{:.2}]", 
-            e.src, 
-            e.dst, 
-            e_time, 
-            e_speedup
-        );
+    let mut elapsed = Vec::with_capacity(edges.len());
+    let mut speedups = Vec::with_capacity(edges.len());
+    let mut scratch = BcMemWorkspace::empty("timed cached insertion");
+    for &edge in edges.iter() {
+        let mut workspaces = initial.clone();
+        let mut scores = baseline.clone();
+        timer.start();
+        update_bc_mem(&mut scratch, &mut scores, graph, edge, &mut workspaces)?;
+        let interval = timer.interval();
+        elapsed.push(interval);
+        debug!("Edge {edge:?} update time: {interval:?}");
+        if let Some(seconds) = reference_seconds.filter(|_| !interval.is_zero()) {
+            speedups.push(seconds / interval.as_secs_f64());
+        }
     }
-
-    let tm_stats      = SimpleStats::from(&mut tm_vec);
-    let speedup_stats = SpeedupStats::from(&mut speedup_vec);
 
     debug!(
-        "Avg.tm[{:.2?}]  Avg.sup[{:.2?}]", 
-        tm_stats.mean, 
-        speedup_stats.mean
+        "Mean cached update time: {:?}",
+        SimpleStats::from(&mut elapsed).mean
     );
-
+    if !speedups.is_empty() {
+        debug!(
+            "Mean reference speedup: {:?}",
+            SpeedupStats::from(&mut speedups).mean
+        );
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use icentral_graph_hash::GraphHash;
+
+    #[test]
+    fn cached_trials_share_the_baseline_and_propagate_invalid_edits() {
+        let mut graph = Graph::<GraphHash>::empty("timing path");
+        graph.init_size(4);
+        for (u, v) in [(0, 1), (1, 2), (2, 3)] {
+            graph.insert_edge(&Edge::new_with_ids(u, v)).unwrap();
+        }
+        let mut trials = vec![Edge::new_with_ids(0, 2), Edge::new_with_ids(0, 3)];
+        timing_update_bc_mem_graph(&mut graph, &mut trials, -1, 1, Some(false), None).unwrap();
+        assert_eq!(graph.num_edges(), 3);
+        trials.push(Edge::new_with_ids(0, 1));
+        assert!(timing_update_bc_mem_graph(&mut graph, &mut trials, 4, 1, None, None).is_err());
+    }
 }

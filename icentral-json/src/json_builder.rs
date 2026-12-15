@@ -5,7 +5,7 @@ crate::ix!();
 
     ($($outer_type:ident [ $fn_name:ident ] $inner_type:ident [ $inner_type_constructor:ident ]);*) => {
         $(
-            allow_twolevel_named_member!($outer_type [ $fn_name ] $inner_type [ $inner_type_constructor ] );
+            $crate::allow_twolevel_named_member!($outer_type [ $fn_name ] $inner_type [ $inner_type_constructor ] );
         )*
     }
 }
@@ -31,15 +31,15 @@ crate::ix!();
 
             pub fn $fn_name(parent: &str, child: &str) -> $inner_type {
 
-                let parent_address = betweenness_json_builder::ParentAddress::$outer_type { 
+                let parent_address = $crate::betweenness_json_builder::ParentAddress::$outer_type {
                     name: parent.to_owned() 
                 };
 
-                let child_address = betweenness_json_builder::ChildAddress::$inner_type { 
+                let child_address = $crate::betweenness_json_builder::ChildAddress::$inner_type {
                     name: child.to_owned() 
                 };
 
-                let name = BetweennessJsonBuilder::new(
+                let name = $crate::BetweennessJsonBuilder::new(
                     parent_address,
                     child_address
                 ).to_json();
@@ -99,16 +99,4 @@ impl BetweennessJsonBuilder {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap()
     }
-}
-
-#[test] fn test_betweenness_json_builder() {
-
-    setup_test_logger![];
-
-    let parent  = betweenness_json_builder::ParentAddress::GraphHash { name: "gh".to_owned() };
-    let child   = betweenness_json_builder::ChildAddress::PathCounts { name: "pc".to_owned() };
-
-    let builder = BetweennessJsonBuilder::new(parent,child);
-
-    debug!("{}", builder.to_json());
 }

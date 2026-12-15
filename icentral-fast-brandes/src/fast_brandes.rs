@@ -1,59 +1,53 @@
 // ---------------- [ File: icentral-fast-brandes/src/fast_brandes.rs ]
 crate::ix!();
 
-/**
-  | Computes betweenness centrality using
-  | Brandes algorithm
-  | 
-  | Will construct @scores
-  |
-  */
-#[tracing::instrument]
-pub fn fast_brandes_bc<G>(graph:  &G) 
--> Result<BetweennessScores,BetweennessCentralityError> 
-where 
-G
-: CreateScoresVector 
-+ Debug 
-+ NumNodes 
-+ MappedNodes 
-+ GetNodeIdRange 
-+ GetNeighborsForNode 
-+ GetEdges
+/// Compute unordered-pair betweenness for an unweighted, undirected graph.
+pub fn fast_brandes_bc<G>(graph: &G) -> Result<BetweennessScores, BetweennessCentralityError>
+where
+    G: CreateScoresVector + MappedNodes + GetNeighborsForNode,
 {
-    let num_nodes = graph.num_nodes();
-
-    debug!("num_nodes: {}", num_nodes);
-
+    let topology = BrandesGraph::new(graph, graph.mapped_nodes())?;
     let mut scores = graph.create_scores_vector();
+    for (&node, score) in topology.nodes().iter().zip(topology.scores(1)?) {
+        scores.set_score_for_node(node, score);
+    }
+    Ok(scores)
+}
 
-    // 1. make a component (fill a subgraph)
-    let mut component = Component::new_from_graph_ref(graph, "fast_brandes_bc::component");
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    info!("created component: {:#?}", component);
+    struct Path;
 
-    let component_num_nodes = component.num_nodes();
-
-    debug!("comp_subgraph_len: {}", component_num_nodes);
-
-    let mut workspace = ICentralWorkspace::new_init_all(component_num_nodes,"fast_brandes_bc::workspace");
-
-    debug!("created workspace for iCentral {:#?}", workspace);
-
-    let component = arcmut![component];
-
-    // 2. loop through all sources
-    for source in NodeIdRange::new(0,component_num_nodes) {
-
-        brandes_iter(
-            &mut scores, 
-            component.clone(), 
-            source, 
-            &mut workspace
-        );
+    impl MappedNodes for Path {
+        fn mapped_nodes(&self) -> Vec<NodeId> {
+            [100, 7, 42].map(NodeId::from).to_vec()
+        }
     }
 
-    debug!("finished with fast_brandes_bc");
+    impl GetNeighborsForNode for Path {
+        fn neighbors(&self, node: NodeId) -> Neighbors {
+            match node.val() {
+                42 => [7, 100].map(NodeId::from).to_vec(),
+                7 | 100 => vec![NodeId::from(42)],
+                _ => Vec::new(),
+            }
+        }
+    }
 
-    Ok(scores)
+    impl CreateScoresVector for Path {
+        fn create_scores_vector(&self) -> BetweennessScores {
+            BetweennessScores::new_from_nodeids(self.mapped_nodes(), "sparse path")
+        }
+    }
+
+    #[test]
+    fn sparse_path_retains_original_ids_and_counts_unordered_pairs() {
+        let scores = fast_brandes_bc(&Path).unwrap();
+        assert_eq!(scores.len(), 3);
+        assert_eq!(scores.score_for_node(NodeId::from(42)), 1.0);
+        assert_eq!(scores.score_for_node(NodeId::from(7)), 0.0);
+        assert_eq!(scores.score_for_node(NodeId::from(100)), 0.0);
+    }
 }

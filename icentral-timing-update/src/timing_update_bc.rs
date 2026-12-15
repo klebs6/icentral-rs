@@ -15,9 +15,8 @@ where Graph<GH>: HasEdge,
 
     // generate random edges
     //
-    for parents in 0..paths_of_the_graphs.len() {
-
-        let graph = Graph::from_filename(&paths_of_the_graphs[parents]);
+    for path in paths_of_the_graphs {
+        let graph = Graph::try_from_filename(&path)?;
 
         let edge_vec = gen_rand_edges(
             &mut rng,
@@ -76,7 +75,7 @@ where Graph<GH>
             &algorithms_to_evaluate, 
             Some(Duration::from_secs(1)), 
             config
-        );
+        )?;
     }
 
     Ok(())

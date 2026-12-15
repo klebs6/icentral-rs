@@ -134,7 +134,7 @@ impl SigmaMap {
 
     pub fn reinit(&mut self, len: usize)
     {
-        debug!("refilling SigmaMap to len: {}", len);
+        debug!("refilling SigmaMap {} to len: {}", self.name, len);
 
         self.data.refill(len, SIGMA_ZERO);
     }

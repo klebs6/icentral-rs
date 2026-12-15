@@ -10,25 +10,12 @@ pub trait GetNeighborsForNode {
     fn neighbors(&self, node: NodeId) -> Neighbors;
 }
 
-/// In certain cases,
-///
-/// (edge.src, dst) needs to be the first edge
-/// to recurse from
-///
-/// IMP: explain this clearly
-///
-/// Jun 16, 2014.. I have no idea why!
+/// Put the destination first for a traversal that must examine its edge first.
 pub fn move_destination_edge_to_front(
     nbrs_vec: &mut Vec<NodeId>, 
     dst:      NodeId) 
 {
-    for i in 0..nbrs_vec.len() {
-
-        if nbrs_vec[i] == dst {
-
-            nbrs_vec[i] = nbrs_vec[0];
-
-            nbrs_vec[0] = dst;
-        }
+    if let Some(index) = nbrs_vec.iter().position(|&neighbor| neighbor == dst) {
+        nbrs_vec.swap(0, index);
     }
 }

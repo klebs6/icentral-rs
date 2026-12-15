@@ -3,6 +3,7 @@ crate::ix!();
 
 pub trait FindArticulationPoints {
 
+    /// Append each cut vertex once, in node-ID order, for a graph with dense IDs.
     fn find_articulation_points(&self, out_vec: &mut Vec<NodeId>);
 
     fn articulation_point_dfs_visitor<'a>(
@@ -29,50 +30,76 @@ where G
 + GetNeighborsForNode
 + Named
 {
-    /**
-      | This function will return a vector of
-      | the articulation points.
-      | 
-      | If an articulation point appears in
-      | more than two biconnected components
-      | it will appear more than once (number
-      | of bcc's it appears in -1)
-      |
-      */
-    fn find_articulation_points(&self, out_vec: &mut Vec<NodeId>)  
-    {
-        debug!("initiated Graph::find_articulation_points");
-        
-        let mut time: f64 = 0.0;
-        let mut u: NodeId = NodeId::zero();
+    fn find_articulation_points(&self, out_vec: &mut Vec<NodeId>) {
+        struct Frame {
+            vertex: NodeId,
+            discovery: usize,
+            low: usize,
+            children: usize,
+            parent: Option<NodeId>,
+            neighbors: std::vec::IntoIter<NodeId>,
+        }
 
-        let num_nodes = self.num_nodes();
+        let node_count = self.num_nodes();
+        let mut discovery = vec![usize::MAX; node_count];
+        let mut cut_vertices = vec![false; node_count];
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut next_time = 0;
+        for root in NodeIdRange::new(0, node_count) {
+            if discovery[root.val()] != usize::MAX {
+                continue;
+            }
 
-        let mut color_vec = ColorMap::new(
-            num_nodes,
-            name![self.name(), "find_articulation_points::color_vec"]
-        );
+            discovery[root.val()] = next_time;
+            stack.push(Frame {
+                vertex: root,
+                discovery: next_time,
+                low: next_time,
+                children: 0,
+                parent: None,
+                neighbors: self.neighbors(root).into_iter(),
+            });
+            next_time += 1;
 
-        let mut pred_vec  = PredecessorMap::new(
-            num_nodes,
-            name![self.name(), "find_articulation_points::pred_vec"]
-        );
+            while let Some(frame) = stack.last_mut() {
+                if let Some(neighbor) = frame.neighbors.next() {
+                    let neighbor_time = discovery[neighbor.val()];
+                    if neighbor_time == usize::MAX {
+                        frame.children += 1;
+                        let parent = frame.vertex;
+                        discovery[neighbor.val()] = next_time;
+                        stack.push(Frame {
+                            vertex: neighbor,
+                            discovery: next_time,
+                            low: next_time,
+                            children: 0,
+                            parent: Some(parent),
+                            neighbors: self.neighbors(neighbor).into_iter(),
+                        });
+                        next_time += 1;
+                    } else if frame.parent != Some(neighbor) {
+                        frame.low = frame.low.min(neighbor_time);
+                    }
+                    continue;
+                }
 
-        let mut distances = DistanceMap::new(num_nodes, "distances");
-        let mut low_vec   = DistanceMap::new(num_nodes, "low_vec");
-
-        let mut ctx = ArticulationPointFinderContext {
-            color_vec: &mut color_vec, 
-            low_vec:   &mut low_vec, 
-            distances: &mut distances, 
-            pred_vec:  &mut pred_vec, 
-            time:      &mut time, 
-        };
-
-        self.articulation_point_dfs_visitor(
-            u, 
-            &mut ctx,
-            out_vec
+                let frame = stack.pop().expect("finished DFS frame");
+                let parent_is_root = stack.len() == 1;
+                if let Some(parent) = stack.last_mut() {
+                    parent.low = parent.low.min(frame.low);
+                    if !parent_is_root && frame.low >= parent.discovery {
+                        cut_vertices[parent.vertex.val()] = true;
+                    }
+                } else if frame.children > 1 {
+                    cut_vertices[frame.vertex.val()] = true;
+                }
+            }
+        }
+        out_vec.extend(
+            cut_vertices
+                .into_iter()
+                .enumerate()
+                .filter_map(|(node, is_cut)| is_cut.then(|| NodeId::from(node))),
         );
     }
 
@@ -146,7 +173,7 @@ where G
             v, 
             ctx,
             articulation_point_vec
-        );
+        )?;
 
         ctx.low_vec.set_distance_for_node(
             u, 
@@ -165,7 +192,7 @@ where G
             // if v is u's second child
             // then u is art vertex
             //
-            if *tree_edge_cnt > 1 {
+            if *tree_edge_cnt == 2 {
                 articulation_point_vec.push(u);
             }
 
@@ -173,7 +200,9 @@ where G
 
             debug!("u={} is not the root of the tree", u);
 
-            if ctx.low_vec.distance(v) >= ctx.distances.distance(u) {
+            if ctx.low_vec.distance(v) >= ctx.distances.distance(u)
+                && !articulation_point_vec.contains(&u)
+            {
 
                 debug!("we have found an articulation point! the low_vec distance to v={} is greater than or equal to the low_vec distance to u={}", v, u);
 

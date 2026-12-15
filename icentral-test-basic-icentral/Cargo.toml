@@ -1,6 +1,39 @@
 [dependencies.icentral-3p]
 path = "../icentral-3p"
 version = "0.1.0"
+[dev-dependencies.icentral-alg]
+path = "../icentral-alg"
+
+[dev-dependencies.icentral-component]
+path = "../icentral-component"
+
+[dev-dependencies.icentral-errors]
+path = "../icentral-errors"
+
+[dev-dependencies.icentral-edge]
+path = "../icentral-edge"
+
+[dev-dependencies.icentral-edges]
+path = "../icentral-edges"
+
+[dev-dependencies.icentral-graph]
+path = "../icentral-graph"
+
+[dev-dependencies.icentral-graph-hash]
+path = "../icentral-graph-hash"
+
+[dev-dependencies.icentral-nodeid]
+path = "../icentral-nodeid"
+
+[dev-dependencies.icentral-operation]
+path = "../icentral-operation"
+
+[dev-dependencies.icentral-scores]
+path = "../icentral-scores"
+
+[dev-dependencies]
+renew-traits = "0.1.0"
+
 [package]
 edition = "2021"
 name = "icentral-test-basic-icentral"

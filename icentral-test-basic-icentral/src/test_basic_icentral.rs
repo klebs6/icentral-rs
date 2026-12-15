@@ -3,105 +3,36 @@ crate::ix!();
 
 pub const USE_ERDOS: bool = false;
 
-#[test] fn test_basic_icentral() -> Result<(), BetweennessCentralityError> {
+#[test]
+fn inserting_a_triangle_edge_updates_only_the_middle_vertex(
+) -> Result<(), icentral_errors::BetweennessCentralityError> {
+    use icentral_alg::icentral;
+    use icentral_component::Component;
+    use icentral_edge::Edge;
+    use icentral_edges::InsertEdge;
+    use icentral_graph::Graph;
+    use icentral_graph_hash::GraphHash;
+    use icentral_nodeid::NodeId;
+    use icentral_operation::Operation;
+    use icentral_scores::BetweennessScores;
+    use renew_traits::CreateNamedEmpty;
+    use std::sync::{Arc, Mutex};
 
-    setup_test_logger![];
-    
-    let start = Instant::now();
-
-    tracing::info!("Testing [iCentral] ... ");
-
-    let e: Edge = Edge::new_with_ids(3,7);
-
-    let mut graph: Graph = match USE_ERDOS {
-        true  => Graph::from_filename("icentral/Erdos02.lcc.net"),
-        false => Graph::from(GraphMock::Paper),
-    };
-
-    debug!("graph: {:#?}", graph);
-
-    // fill_test_graph(graph);
-    let mut scores = fast_brandes_bc(&graph)?;
-
-    info!("scores: {:?}", scores);
-
-    let mut component = Component::new_from_graph_ref(
-        &graph, 
-        "test_basic_icentral::component"
-    );
-
-    info!("component: {:#?}", component);
-
-    let mut delta_bc_of_vertices = BetweennessScores::new(
-        component.num_nodes(), 
-        "test_basic_icentral::delta_bc_of_vertices"
-    );
-
-    let num_threads = 1;
-
+    let mut graph = Graph::<GraphHash>::empty("four-vertex path");
+    for (u, v) in [(0, 1), (1, 2), (2, 3)] {
+        graph.insert_edge(&Edge::new_with_ids(u, v))?;
+    }
+    let component = Component::new_from_graph_ref(&graph, "whole graph");
+    let mut delta = BetweennessScores::new(4, "insertion deltas");
     icentral(
-        num_threads, 
-        &mut delta_bc_of_vertices, 
-        arcmut![component], 
-        e, 
-        None
-    );
+        1,
+        &mut delta,
+        Arc::new(Mutex::new(component)),
+        Edge::new_with_ids(0, 2),
+        Some(Operation::Insertion),
+    )?;
 
-    info!("delta_bc_of_vertices: {:?}",delta_bc_of_vertices);
-
-    for node in delta_bc_of_vertices.nodeid_range() {
-
-        scores.increase_score_for_node(
-            node, 
-            delta_bc_of_vertices.score_for_node(node)
-        );
-    }
-
-    info!("scores: {:?}", scores);
-
-    let mut mismatches = vec![];
-
-    debug!("if we insert this edge, it looks like we get mismatches...");
-
-    //graph.insert_edge(&e);
-
-    let ref_scores = brandes_bc(&mut graph, None)?;
-
-    info!("ref_scores: {:?}", ref_scores);
-
-    info!("checking for mismatches");
-
-    for node in scores.nodeid_range() {
-
-        let diff = (scores.score_for_node(node) - ref_scores.score_for_node(node)).abs();
-
-        if diff > EPS.into() {
-
-            mismatches.push(diff);
-        }
-
-        // debug!("[%f]  [%f]", scores.score_for_node(&v), ref_scores.score_for_node(&v));
-    }
-
-    for item in mismatches.iter() {
-
-        warn!("data mismatch! diff={}", item);
-    }
-
-    if mismatches.len() > 0 {
-
-        warn!("got {} mismatches!", mismatches.len());
-
-        return Err(
-            BCError::DataMismatches { mismatches }
-        );
-    }
-
-    info!("no mismatches -- success!");
-
-    let elapsed = Instant::now() - start;
-
-    info!("elapsed: {:?}", elapsed);
-
+    let actual = [0, 1, 2, 3].map(|i| delta.score_for_node(NodeId::from(i)));
+    assert_eq!(actual, [0.0, -2.0, 0.0, 0.0]);
     Ok(())
 }

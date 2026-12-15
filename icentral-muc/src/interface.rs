@@ -25,7 +25,7 @@ T: ExtendWith<Self>
 
 pub trait GetMucs<GH> {
 
-    fn get_mucs<'a>(&'a self) -> &Vec<MinimumUnionCycle<GH>>;
+    fn get_mucs(&self) -> &Vec<MinimumUnionCycle<GH>>;
 }
 
 pub trait GetMuc<GH> {

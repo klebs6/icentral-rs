@@ -1,119 +1,91 @@
 // ---------------- [ File: icentral-test-incremental-brandes/src/test_incremental_brandes_p.rs ]
 crate::ix!();
+use icentral_scores::CreateScoresVector;
 
-pub fn exp_inc_brandes_p<GH>(
-        graph:         Arc<Mutex<Graph<GH>>>,
-        num_iter:      Option<usize>,
-        rand_edge_vec: &Vec<Edge>,
-        brandes_time:  Duration) 
--> Result<(),BetweennessCentralityError>
-where GH: BccGraphHashInterface,
-      //Graph<GH>: NumNodes
-{
-    if let graph = graph.lock()? {
+pub fn exp_inc_brandes_p<GH: BccGraphHashInterface>(
+    graph: Arc<Mutex<Graph<GH>>>,
+    _num_iter: Option<usize>,
+    rand_edge_vec: &[Edge],
+    brandes_time: Duration,
+) -> Result<(), BetweennessCentralityError> {
+    if rand_edge_vec.is_empty() {
+        return Ok(());
+    }
+    let baseline = {
+        let graph = graph.lock()?;
         graph.print_header();
-    }
+        graph.create_scores_vector()
+    };
 
-    let mut tm: Timer = Timer::default();
+    let counts = Arc::new(Mutex::new(Vec::new()));
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let mut total_counts = [0; 3];
+    let mut total_times = [Duration::ZERO; 3];
+    let mut speedups = Vec::new();
 
-    let mut edge_stat_vec: Vec<EdgeStat> = vec![];
-
-    let mut scores = graph.lock()?.create_scores_vector();
-
-    let mut cnt_vec2:  Vec<Arc<Mutex<Vec<usize>>>> = vec![];
-    let mut time_vec2: Vec<Arc<Mutex<Vec<Duration>>>> = vec![];
-
-    for i in 0..rand_edge_vec.len() {
-
-        // debug!("Inserting edge [{}]...", i);
-        let rand_edge: Edge = rand_edge_vec[i];;
-
-        let mut cnt_vec:  Arc<Mutex<Vec<usize>>>      = default![];
-        let mut time_vec: Arc<Mutex<Vec<Duration>>> = default![];
-
-        cnt_vec.lock()?.resize(3,0);
-
-        time_vec.lock()?.resize(3,Duration::from_secs(0));
-
+    for edge in rand_edge_vec {
+        let mut scores = baseline.clone();
         incremental_brandes_experimental(
-            graph.clone(), 
-            rand_edge.src, 
-            rand_edge.dst, 
-            &mut scores, 
-            time_vec.clone(), 
-            cnt_vec.clone()
+            graph.clone(),
+            edge.src,
+            edge.dst,
+            &mut scores,
+            times.clone(),
+            counts.clone(),
         )?;
-
-        cnt_vec2.push(cnt_vec);
-
-        time_vec2.push(time_vec);
-    }
-
-    let mut tot_cnt_arr:  Vec<usize>      = vec!{0,0,0};
-    let mut tot_time_arr: Vec<Duration> = vec![Duration::from_secs(0); 3];
-
-    for i in 0..cnt_vec2.len() {
-
-        if let (time_vec2i,cnt_vec2i) 
-            = (time_vec2[i].lock()?, cnt_vec2[i].lock()?) 
-        {
-            tot_cnt_arr[0]  += cnt_vec2i[0];
-            tot_cnt_arr[1]  += cnt_vec2i[1];
-            tot_cnt_arr[2]  += cnt_vec2i[2];
-            tot_time_arr[0] += time_vec2i[0];
-            tot_time_arr[1] += time_vec2i[1];
-            tot_time_arr[2] += time_vec2i[2];
+        let times = times.lock()?;
+        let counts = counts.lock()?;
+        for i in 0..3 {
+            total_counts[i] += counts[i];
+            total_times[i] += times[i];
+        }
+        let elapsed: Duration = times.iter().sum();
+        if !elapsed.is_zero() {
+            speedups.push(brandes_time.div_duration_f64(elapsed));
         }
     }
 
-    let mut tot_speedup: f64 = 0.0;
-
-    for i in 0..cnt_vec2.len() {
-
-        if let time_vec2i = time_vec2[i].lock()? {
-
-            let inc_br_time: Duration = time_vec2i[0] + time_vec2i[1] + time_vec2i[2];
-
-            tot_speedup += brandes_time.div_duration_f64(inc_br_time);
-        }
+    for (distance_difference, (count, time)) in
+        total_counts.into_iter().zip(total_times).enumerate()
+    {
+        let average = (count > 0).then(|| time.div_f64(count as f64));
+        debug!(distance_difference, count, ?average);
     }
+    if !speedups.is_empty() {
+        let mean_speedup = speedups.iter().sum::<f64>() / speedups.len() as f64;
+        debug!(mean_speedup, "incremental Brandes");
+    }
+    Ok(())
+}
 
-    let inc_tot_time: Duration = tot_time_arr[0] + tot_time_arr[1] + tot_time_arr[2];
+#[test]
+fn triangle_closure_has_no_distance_one_sources() -> Result<(), BetweennessCentralityError> {
+    use icentral_graph_hash::GraphHash;
+    use renew_traits::CreateNamedEmpty;
 
-    let inc_avg_time: Duration = inc_tot_time / rand_edge_vec.len() as u32;
+    let mut graph = Graph::<GraphHash>::empty("three-vertex path");
+    graph.insert_edge(&Edge::new_with_ids(0, 1))?;
+    graph.insert_edge(&Edge::new_with_ids(1, 2))?;
+    let graph = Arc::new(Mutex::new(graph));
+    let insertion = Edge::new_with_ids(0, 2);
+    let mut scores = BetweennessScores::new(3, "path scores");
+    scores.set_score_for_node(NodeId::from(1), 1.0);
+    let counts = Arc::new(Mutex::new(Vec::new()));
 
-    debug!("Incremental-Brandes avg. runtime: {:?}", inc_avg_time);
+    incremental_brandes_experimental(
+        graph.clone(),
+        insertion.src,
+        insertion.dst,
+        &mut scores,
+        Arc::new(Mutex::new(Vec::new())),
+        counts.clone(),
+    )?;
 
-    let avg_d1_tm: Duration = tot_time_arr[1] / tot_cnt_arr[1] as u32;
-    let avg_d2_tm: Duration = tot_time_arr[2] / tot_cnt_arr[2] as u32;
-    let avg_br_tm: Duration = brandes_time    / graph.lock()?.num_nodes() as u32;
-
-    // the prints below is for the total iterations for all the inserted edges
-    // they don't make sense if not reported per edge
-    //     debug!("Tot d0 BFS:    {}/{}", tot_cnt_arr[0], graph.len());
-    //     debug!("Tot d1 BFS:    {}/{}", tot_cnt_arr[1], graph.len());
-    //     debug!("Tot d2 BFS:    {}/{}", tot_cnt_arr[2], graph.len());
-    debug!(
-        "Avg d1 BFS time:   {:?} ({:?})", 
-        avg_d1_tm, 
-        avg_d1_tm.div_duration_f64(avg_br_tm)
+    assert_eq!(*counts.lock()?, [1, 0, 2]);
+    assert_eq!(
+        [0, 1, 2].map(|u| scores.score_for_node(NodeId::from(u))),
+        [0.0; 3]
     );
-
-    debug!(
-        "Avg d2 BFS time:   {:?} ({:?})", 
-        avg_d2_tm, 
-        avg_d2_tm.div_duration_f64(avg_br_tm)
-    );
-
-    debug!(
-        "[[Avg. speedup (inc_brandes): {:?}]]", 
-        brandes_time.div_duration_f64(inc_avg_time)
-    );
-
-    debug!(
-        "[[Avg. speedup (inc_brandes)(proper): {:?}]]", 
-        tot_speedup / rand_edge_vec.len() as f64
-    );
-
+    exp_inc_brandes_p(graph, None, &[insertion], Duration::from_millis(1))?;
     Ok(())
 }

@@ -23,6 +23,10 @@ impl NodeIdStack {
     pub fn len(&self) -> usize {
         self.data.len()
     }
+
+    pub fn sort_by(&mut self, compare: impl FnMut(&NodeId, &NodeId) -> std::cmp::Ordering) {
+        self.data.sort_by(compare);
+    }
 }
 
 impl CreateNamedEmpty for NodeIdStack {

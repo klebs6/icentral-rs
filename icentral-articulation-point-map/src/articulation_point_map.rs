@@ -1,13 +1,24 @@
 // ---------------- [ File: icentral-articulation-point-map/src/articulation_point_map.rs ]
 crate::ix!();
 
-#[derive(Debug)]
 pub struct SubGraphMicentraltudeDebugProduct {
     s:    NodeId,
-    vg_s: usize,
+    vg_s: f64,
     n:    NodeId,
-    vg_n: usize,
+    vg_n: f64,
     c_t:  f64,
+}
+
+impl fmt::Debug for SubGraphMicentraltudeDebugProduct {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubGraphMicentraltudeDebugProduct")
+            .field("source", &self.s)
+            .field("source_attachment_size", &self.vg_s)
+            .field("target", &self.n)
+            .field("target_attachment_size", &self.vg_n)
+            .field("cross_pairs", &self.c_t)
+            .finish()
+    }
 }
 
 pub const UNCONNECTED_ARTICULATION_POINT: Vec<usize> = vec![];
@@ -60,34 +71,27 @@ impl ArticulationPointMap {
         }
     }
 
-    pub fn iter(&self) -> std::collections::hash_map::Iter<'_,NodeId,Vec<usize>> {
-        match self.data {
-            MaybeIndexedMap::Indexed(ref v) => {
-                unimplemented!("maybe we should implement this?")
-            }
-            MaybeIndexedMap::Mapped(ref m) => {
-                m.iter()
-            }
-        }
+    /// Enumerate vertices with at least one outside attachment.
+    pub fn iter(&self) -> impl Iterator<Item = (NodeId, &Vec<usize>)> + '_ {
+        self.data.iter().filter(|(_, sizes)| !sizes.is_empty())
     }
 
     pub fn subgraph_micentraltude_through_articulation_point(&self, source: NodeId) -> f64 {
 
         debug!("computing subgraph_micentraltude through articulation point: {}", source);
 
-        let micentraltude: usize = self.data[source].iter().sum();
-
-        micentraltude as f64
+        self.data.get(source).map_or(0.0, |sizes| {
+            sizes.iter().map(|&size| size as f64).sum()
+        })
     }
 
     pub fn subgraphs_product_through_articulation_points(&self, 
         s: NodeId, 
         n: NodeId) -> f64 
     {
-        let vg_s: usize = self.data[s].iter().sum();
-        let vg_n: usize = self.data[n].iter().sum();
-
-        let c_t: f64 = (vg_s as f64) * (vg_n as f64);
+        let vg_s = self.subgraph_micentraltude_through_articulation_point(s);
+        let vg_n = self.subgraph_micentraltude_through_articulation_point(n);
+        let c_t = vg_s * vg_n;
 
         debug!(
             "computed product of the subgraph micentraltudes through articulation points {:#?}", 
@@ -136,7 +140,7 @@ impl ArticulationPointMap {
     }
 
     pub fn has_articulation_point(&self, x: NodeId) -> bool {
-        self.data.contains(x)
+        self.data.get(x).is_some_and(|sizes| !sizes.is_empty())
     }
 
     pub fn map_articulation_point(&mut self, 
@@ -146,14 +150,24 @@ impl ArticulationPointMap {
 
         debug!("mapping articulation point {} into {}", x, self.name);
 
-        self.data.set(x, sizes.to_vec());
+        if sizes.is_empty() && matches!(self.data, MaybeIndexedMap::Mapped(_)) {
+            self.data.remove(x);
+        } else {
+            self.data.set(x, sizes.clone());
+        }
     }
 
     pub fn reinit(&mut self, len: usize) {
 
         debug!("reinitializing ArticulationPointMap {} to len: {}", self.name, len);
 
-        self.data.refill(len, UNCONNECTED_ARTICULATION_POINT);
+        match &mut self.data {
+            MaybeIndexedMap::Indexed(_) => self.data.refill(len, UNCONNECTED_ARTICULATION_POINT),
+            MaybeIndexedMap::Mapped(values) => {
+                values.clear();
+                values.reserve(len);
+            }
+        }
     }
 
     pub fn clear(&mut self) {
@@ -164,6 +178,13 @@ impl ArticulationPointMap {
     }
 
     pub fn len(&self) -> usize {
-        self.data.len()
+        match &self.data {
+            MaybeIndexedMap::Indexed(_) => self.iter().count(),
+            MaybeIndexedMap::Mapped(values) => values.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }

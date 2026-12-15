@@ -6,6 +6,13 @@ pub struct BcMemWorkspace {
     new_parents: ParentsMap,
     new_sigmas:  SigmaMap,
     level_vec:   Vec<Vec<NodeId>>,
+    stack_buffer: Vec<NodeId>,
+}
+
+impl Named for BcMemWorkspace {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
+    }
 }
 
 impl CreateNamedEmpty for BcMemWorkspace {
@@ -20,11 +27,16 @@ impl CreateNamedEmpty for BcMemWorkspace {
             new_parents: ParentsMap::empty_mapped(new_parents_name),
             new_sigmas:  SigmaMap::empty_mapped(new_sigmas_name),
             level_vec:   vec![],
+            stack_buffer: Vec::new(),
         }
     }
 }
 
 impl BcMemWorkspace {
+
+    pub fn stack_buffer_mut(&mut self) -> &mut Vec<NodeId> {
+        &mut self.stack_buffer
+    }
 
     pub fn push_level(&mut self, lvl: Vec<NodeId>) {
         self.level_vec.push(lvl);
@@ -59,3 +71,24 @@ impl BcMemWorkspace {
 
 delegate_to_sigmas!{BcMemWorkspace; new_sigmas}
 delegate_to_parents!{BcMemWorkspace; new_parents}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_buckets_and_reverse_order_are_independent() {
+        let mut workspace = BcMemWorkspace::empty("reuse");
+        let node = NodeId::from(8);
+        workspace.level_vec_resize_default(3);
+        workspace.level_push(2, node);
+        workspace.stack_buffer_mut().push(node);
+
+        assert_eq!(workspace.level_pop(2), Some(node));
+        assert_eq!(workspace.level_pop(2), None);
+        workspace.level_vec_resize_default(1);
+        workspace.level_vec_resize_default(3);
+        assert_eq!(workspace.level_pop(2), None);
+        assert_eq!(workspace.stack_buffer_mut().as_slice(), &[node]);
+    }
+}

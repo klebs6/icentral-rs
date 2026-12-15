@@ -1,3 +1,6 @@
+[dependencies]
+tracing = "0.1.40"
+
 [dependencies.icentral-3p]
 path = "../icentral-3p"
 version = "0.1.0"

@@ -1,4 +1,9 @@
 [dependencies]
+icentral-bbfs = { path = "../icentral-bbfs", version = "0.1.1" }
+icentral-component = { path = "../icentral-component", version = "0.1.1" }
+icentral-partial-bbfs = { path = "../icentral-partial-bbfs", version = "0.1.1" }
+icentral-rbfs = { path = "../icentral-rbfs", version = "0.1.1" }
+icentral-workspace = { path = "../icentral-workspace", version = "0.1.1" }
 named-item = "0.1.0"
 renew-traits = "0.1.0"
 
@@ -73,6 +78,9 @@ version = "0.1.1"
 [dependencies.icentral-timer]
 path = "../icentral-timer"
 version = "0.1.0"
+
+[dev-dependencies]
+icentral-graph-hash = { path = "../icentral-graph-hash", version = "0.1.1" }
 
 [package]
 categories = [

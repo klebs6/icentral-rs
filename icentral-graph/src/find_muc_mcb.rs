@@ -4,7 +4,6 @@ crate::ix!();
 impl<GH> FindMucMcb<GH> for Graph<GH> 
 where GH
 : GetEdges
-+ ClearMucs
 + CreateNamedEmpty
 + Debug
 + ExtendWith<GH,Error=BetweennessCentralityError>
@@ -15,7 +14,6 @@ where GH
 + HasMapForNode
 + InsertEdge
 + InsertNode
-+ IsValid
 + MappedNodes
 + NewFromCycleVec
 + NewFromGraphRef<Self>
@@ -26,9 +24,10 @@ where GH
     fn find_muc_mcb(&mut self) 
     -> Result<(),BetweennessCentralityError>
     {
+        self.reset_muc_index();
         self.mcb_find();
-
-        let mcb_cycle_vec_len = self.mcb.num_cycles();
+        let cycles = self.mcb.read().unwrap_or_else(|error| error.into_inner()).cycles().clone();
+        let mcb_cycle_vec_len = cycles.len();
 
         let visit_markers_name = name![self.name(), "find_muc_mcb::visit_markers"];
 
@@ -40,30 +39,31 @@ where GH
         ];
 
         let cycle_graph = GH::new_from_cycle_vec(
-            self.mcb.cycles(), 
+            &cycles,
             cycle_graph_name
         );
 
         debug!("{:?}", cycle_graph);
 
-        for idx in NodeIdRange::new(0,self.mcb.num_cycles()) {
+        for idx in NodeIdRange::new(0,mcb_cycle_vec_len) {
 
             if visit_markers.unvisited(idx) {
 
                 self.find_muc_mcb_for_cycle(
-                    idx, 
-                    &cycle_graph, 
+                    idx,
+                    &cycle_graph,
                     &mut visit_markers
-                );
+                )?;
             }
         }
 
         self.create_single_vertex_mucs();
 
-        self.find_conn_verts();
+        self.find_conn_verts()?;
 
-        self.find_all_muc_subgraphs();
+        self.try_find_all_muc_subgraphs()?;
 
+        self.muc_index_current = true;
         Ok(())
     }
 
@@ -75,46 +75,35 @@ where GH
     -> Result<(),BetweennessCentralityError>
     {
         let mut muc = MinimumUnionCycle::<GH>::default();
-
         muc.set_id(self.mucs.len());
 
-        let cycle = self.mcb.cycle(src).clone();
-
-        self.merge_muc_cycle(
-            &mut muc, 
-            &cycle
-        );
-
-        visit_markers.visit(src);
-
+        let basis = self.mcb.read().unwrap_or_else(|error| error.into_inner());
+        let mut discovered = HashSet::from([src]);
         let queue_name = name![self.name(),"find_muc_mcb_for_cycle::queue"];
-
-        let mut queue = NodeIdQueue::empty(queue_name);
-
-        queue.enqueue(src);
+        let mut queue = NodeIdQueue::new(src, queue_name);
 
         while let Some(node) = queue.dequeue() {
-
-            let nbrs = cycle_graph.neighbors(node);
-
-            for nbr in nbrs {
-
-                if visit_markers.unvisited(nbr) {
-
-                    visit_markers.visit(nbr);
-
-                    let cycle = self.mcb.cycle(nbr).clone();
-
-                    self.merge_muc_cycle(
-                        &mut muc, 
-                        &cycle
-                    );
-
-                    queue.enqueue(nbr);
+            let cycle = basis.cycles().get(node.val())
+                .ok_or_else(|| BetweennessCentralityError::no_key(node.val()))?;
+            for edge in cycle.edges() {
+                muc.insert_edge(edge)?;
+            }
+            for neighbor in cycle_graph.neighbors(node) {
+                if neighbor.val() >= basis.num_cycles() {
+                    return Err(BetweennessCentralityError::no_key(neighbor.val()));
+                }
+                if visit_markers.unvisited(neighbor) && discovered.insert(neighbor) {
+                    queue.enqueue(neighbor);
                 }
             }
         }
 
+        for node in muc.mapped_nodes() {
+            self.nodes_to_mucs.set_mucid_for_node(node, muc.id());
+        }
+        for cycle_id in discovered {
+            visit_markers.visit(cycle_id);
+        }
         self.mucs.push(muc);
 
         Ok(())

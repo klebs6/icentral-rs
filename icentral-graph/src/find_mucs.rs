@@ -5,7 +5,6 @@ impl<GH> FindMucs for Graph<GH>
 
 where GH
 : GetEdges
-+ ClearMucs
 + CreateNamedEmpty
 + Debug
 + BccGraphHashInterface
@@ -17,7 +16,6 @@ where GH
 + HasMapForNode
 + InsertEdge
 + InsertNode
-+ IsValid
 + MappedNodes
 + NewFromCycleVec
 + NewFromGraphRef<Self>
@@ -35,23 +33,24 @@ where GH
     fn find_mucs_fast(&mut self) 
     -> Result<(),BetweennessCentralityError> 
     {
-        let mut bridge_vec: Vec<Edge> = self.find_bridge_edges::<GH>();
+        self.reset_muc_index();
+        let bridge_vec = icentral_bridge_edges::find_bridge_edges_from_roots(self, self.nodeid_range());
 
         let mut gh: GH = GH::new_from_graph_ref(&*self, name![self.name(),"find_mucs_fast::gh"]);
 
         gh.remove_bridges(bridge_vec);
 
-        let mut conn_comp_vec: Vec<GH> = gh.find_conn_comp()?;
+        let conn_comp_vec: Vec<GH> = gh.find_conn_comp()?;
 
         self.construct_mucs(conn_comp_vec);
 
         self.construct_single_node_mucs();
 
-        self.find_conn_verts();
+        self.find_conn_verts()?;
 
-        self.find_all_muc_subgraphs();
+        self.try_find_all_muc_subgraphs()?;
 
-        debug!("DONE");
+        self.muc_index_current = true;
 
         Ok(())
     }
@@ -59,6 +58,19 @@ where GH
     fn find_mucs(&mut self)  {
         
         //find_muc_mcb();
-        self.find_mucs_fast();
+        if let Err(error) = self.find_mucs_fast() {
+            error!("could not construct minimum-union cycles: {error:?}");
+        }
+    }
+}
+
+impl<GH> Graph<GH> {
+    pub(crate) fn reset_muc_index(&mut self) {
+        self.muc_index_current = false;
+        self.mucs.clear();
+        self.nodes_to_mucs = MucIdMap::empty_mapped("minimum union cycle membership");
+        for node in self.nodeid_range() {
+            self.nodes_to_mucs.set_mucid_for_node(node, MinimumUnionCycleId::inf());
+        }
     }
 }

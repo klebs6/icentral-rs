@@ -89,55 +89,25 @@ impl SubGraph {
         }
     }
 
-    /// QUESTION: why is this impl different from
-    /// `&Graph`
-    ///
-    pub fn new_from_graph_hash_ref<GH>(gh: &GH, name: &str) -> Self 
-        where GH: NumNodes + MappedNodes + GetEdges + GetNodeIdRange + GetNeighborsForNode
+    pub fn new_from_graph_hash_ref<GH>(graph: &GH, name: &str) -> Self
+    where GH: NumNodes + MappedNodes + GetEdges + GetNodeIdRange + GetNeighborsForNode
     {
-
-        debug!("creating new SubGraph named {} from GraphHash of len {}", name, gh.num_nodes());
-
-        let len = gh.num_nodes();
-
-        let nodes_map_name = name![name, "nodes_map"];
-        let edges_name     = name![name, "edges"];
-        let label_map_name = name![name, "label_map"];
-
-        let label_map = LabelMap::new_from_graph_ref(gh, label_map_name);
-        let nodes_map = NeighborsMap::new(len, nodes_map_name);
-        let edges     = Edges::new_remapped(&label_map,gh, edges_name);
-
-        SubGraph::new_from_nodes_edges_and_label_map(
-            nodes_map,
-            edges,
-            label_map,
-            name
-        )
+        Self::new_from_graph_ref(graph, name)
     }
 
-    /// QUESTION: why is this impl different from
-    /// `&GraphHash`
-    ///
-    pub fn new_from_graph_ref<G>(g: &G, name: &str) -> Self 
-        where G: NumNodes + MappedNodes + GetNodeIdRange + GetNeighborsForNode + GetEdges
+    pub fn new_from_graph_ref<G>(graph: &G, name: &str) -> Self
+    where G: NumNodes + MappedNodes + GetNodeIdRange + GetNeighborsForNode + GetEdges
     {
-
-        let num_nodes = g.num_nodes();
-
-        let nodes_map_name = name![name, "nodes_map"];
-        let edges_name     = name![name, "edges"];
-        let label_map_name = name![name, "label_map"];
-
-        let nodes_map = NeighborsMap::new_from_graph_ref(g, nodes_map_name);
-        let edges     = Edges::new_from_graph_ref(g, edges_name);
-        let label_map = LabelMap::new_from_graph_ref(g, label_map_name);
-
-        SubGraph::new_from_nodes_edges_and_label_map(
-            nodes_map,
-            edges,
-            label_map,
-            name
-        )
+        let labels = LabelMap::from_nodes(graph.nodeid_range(), &format!("{name}.label_map"));
+        let mut nodes = NeighborsMap::new(labels.len(), &format!("{name}.nodes_map"));
+        for local in NodeIdRange::new(0, labels.len()) {
+            let neighbors = graph.neighbors(labels.inout(local))
+                .into_iter()
+                .map(|neighbor| labels.outin(neighbor))
+                .collect();
+            nodes.set_neighbors(local, neighbors);
+        }
+        let edges = Edges::new_remapped(&labels, graph, &format!("{name}.edges"));
+        Self::new_from_nodes_edges_and_label_map(nodes, edges, labels, name)
     }
 }

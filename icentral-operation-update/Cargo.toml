@@ -54,6 +54,15 @@ version = "0.1.0"
 path = "../icentral-scores"
 version = "0.1.1"
 
+[dev-dependencies.icentral-distances]
+path = "../icentral-distances"
+
+[dev-dependencies.icentral-workspace]
+path = "../icentral-workspace"
+
+[dev-dependencies.icentral-graph-hash]
+path = "../icentral-graph-hash"
+
 [package]
 categories = [
     "algorithms",

@@ -105,7 +105,8 @@ impl DistanceMap {
     {
         debug!("in {}, checking if v={} is one step away from u={}", self.name, v, u);
 
-        self.data[v] == (self.data[u] + 1.0)
+        let predecessor_distance = self.data[u];
+        predecessor_distance != INFINITE_DISTANCE && self.data[v] == predecessor_distance + 1.0
     }
 
     pub fn is_infinite(&self, node: NodeId) -> bool 
@@ -120,6 +121,10 @@ impl DistanceMap {
     pub fn distance(&self, node: NodeId) -> f64 
     {
         self.data[node]
+    }
+
+    pub fn try_distance(&self, node: NodeId) -> Option<f64> {
+        self.data.get(node).copied()
     }
 
     pub fn distance_ref(&self, node: NodeId)

@@ -8,8 +8,6 @@ impl<GH> ConnectNodeIds for Graph<GH> {
     {
         debug!("in {}, connecting nodeids {} and {}", self.name(), src, dst);
 
-        self.insert_edge(&Edge::new(src,dst));
-
-        Ok(())
+        self.insert_edge(&Edge::new(src,dst))
     }
 }

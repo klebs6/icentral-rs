@@ -30,9 +30,16 @@ impl NeighborsMap {
 
         debug!("creating new NeighborsMap named {} from reference to Graph of len: {}", name, num_nodes);
 
-        let mut nodes_map = NeighborsMap::new(num_nodes, name);
+        let node_ids = g.nodeid_range();
+        let mut nodes_map = if node_ids.len() == num_nodes
+            && node_ids.iter().all(|id| id.val() < num_nodes)
+        {
+            NeighborsMap::new(num_nodes, name)
+        } else {
+            NeighborsMap::empty_mapped(name)
+        };
 
-        for node in g.nodeid_range() {
+        for node in node_ids {
 
             nodes_map.set_neighbors(
                 node, 
@@ -105,18 +112,32 @@ impl CreateEmptyMapped for NeighborsMap {
     }
 }
 
-impl ExtendWith<NeighborsMap> for NeighborsMap {
-
-    type Error = BetweennessCentralityError;
-
-    fn extend_with(&mut self, other: &NeighborsMap) -> Result<(),Self::Error>
-    {
+impl NeighborsMap {
+    /// Merge adjacency lists, retaining existing edges and adding missing ones.
+    pub fn merge_neighbors_from(&mut self, other: &NeighborsMap) {
         debug!("extending NeighborsMap {} of len: {} with other of len: {}", 
             self.name, 
             self.len(), other.len());
 
-        self.data.extend(&other.data);
+        for (node, neighbors) in other.data.iter() {
+            if let Some(current) = self.data.get_mut(node) {
+                for &neighbor in neighbors {
+                    if !current.contains(&neighbor) {
+                        current.push(neighbor);
+                    }
+                }
+            } else {
+                self.data.insert(node, neighbors.clone());
+            }
+        }
+    }
+}
 
+impl ExtendWith<NeighborsMap> for NeighborsMap {
+    type Error = BetweennessCentralityError;
+
+    fn extend_with(&mut self, other: &NeighborsMap) -> Result<(), Self::Error> {
+        self.merge_neighbors_from(other);
         Ok(())
     }
 }
@@ -127,8 +148,12 @@ impl UnlinkAll for NeighborsMap {
 
         debug!("unlinking all edges between src: {} and dst: {}", src, dst);
 
-        self.data[src].retain(|x| *x != dst);
-        self.data[dst].retain(|x| *x != src);
+        if let Some(neighbors) = self.data.get_mut(src) {
+            neighbors.retain(|&node| node != dst);
+        }
+        if let Some(neighbors) = self.data.get_mut(dst) {
+            neighbors.retain(|&node| node != src);
+        }
     }
 }
 
@@ -139,7 +164,9 @@ impl AddEdge for NeighborsMap {
         debug!("adding edge {} to NeighborsMap", e);
 
         self.add_neighbor(e.src, e.dst);
-        self.add_neighbor(e.dst, e.src);
+        if e.src != e.dst {
+            self.add_neighbor(e.dst, e.src);
+        }
     }
 }
 
@@ -178,7 +205,9 @@ impl AddIsolatedNode for NeighborsMap {
     {
         debug!("adding node {} to NeighborsMap {} (without specifying neighbors)", node, self.name);
 
-        self.data.set(node, vec![]);
+        if !self.data.contains(node) {
+            self.data.insert(node, Vec::new());
+        }
     }
 }
 
@@ -191,7 +220,7 @@ impl SetNeighbors for NeighborsMap {
     {
         debug!("setting neighbors to {:?} for node {}", nbrs, node);
 
-        self.data.set(node, nbrs);
+        self.data.insert(node, nbrs);
     }
 }
 
@@ -204,7 +233,11 @@ impl AddNeighbor for NeighborsMap {
     {
         debug!("adding neighbor {} to node {}", nbr, node);
 
-        self.data[node].push(nbr);
+        if let Some(neighbors) = self.data.get_mut(node) {
+            neighbors.push(nbr);
+        } else {
+            self.data.insert(node, vec![nbr]);
+        }
     }
 }
 
@@ -215,14 +248,24 @@ impl RemoveNodeAndNeighbors for NeighborsMap {
         debug!("removing node {} and neighbors from NeighborsMap {}", node, self.name);
 
         self.data.remove(node);
+        match &mut self.data {
+            MaybeIndexedMap::Indexed(values) => {
+                for neighbors in values {
+                    neighbors.retain(|&neighbor| neighbor != node);
+                }
+            }
+            MaybeIndexedMap::Mapped(values) => {
+                for neighbors in values.values_mut() {
+                    neighbors.retain(|&neighbor| neighbor != node);
+                }
+            }
+        }
     }
 }
 
 impl GetNeighborsForNode for NeighborsMap {
 
     fn neighbors(&self, node: NodeId) -> Neighbors {
-        //TODO: we probably want to get rid of the
-        //clone
         self.data[node].clone()
     }
 }

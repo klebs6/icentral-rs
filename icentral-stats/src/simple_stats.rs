@@ -35,10 +35,8 @@ impl From<&mut Vec<Duration>> for SimpleStats {
 
             sum_2 += {
 
-                let t0 = x[i] - mean;
-                let t1 = x[i] - mean;
-
-                t0.as_secs_f64() * t1.as_secs_f64()
+                let deviation = x[i].abs_diff(mean).as_secs_f64();
+                deviation * deviation
             };
         }
 

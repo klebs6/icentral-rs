@@ -17,16 +17,7 @@ where GH
 {
     fn simple_subtract_edge_and_update_mucs(&mut self, edge: &Edge) 
     {
-        // edge not in muc's, connects two
-        // connection vertices
-        //
-        let bridge_edge: Edge = *edge;
-
-        let muc1_id: MinimumUnionCycleId = self.nodes_to_mucs.mucid_for_node(bridge_edge.src);
-        let muc2_id: MinimumUnionCycleId = self.nodes_to_mucs.mucid_for_node(bridge_edge.dst);
-
-        self.mucs[muc1_id.val()].insert_conn_vertex(bridge_edge.src, bridge_edge.dst);
-        self.mucs[muc2_id.val()].insert_conn_vertex(bridge_edge.dst, bridge_edge.src);
+        register_conn_edge(&self.nodes_to_mucs, &mut self.mucs, edge);
     }
 
     fn maybe_simple_subtract_edge_and_update_mucs(
@@ -47,15 +38,36 @@ where GH
         &mut self, 
         all_muc_edges: &Edges) 
     {
-        // TODO: can we avoid this clone?
-        let edges = self.edges.clone();
+        for edge in self.edges.iter() {
+            if !all_muc_edges.connects(edge.src, edge.dst) {
+                register_conn_edge(&self.nodes_to_mucs, &mut self.mucs, edge);
+            }
+        }
+    }
+}
 
-        for &edge in edges.iter() {
-
-            self.maybe_simple_subtract_edge_and_update_mucs(
-                &edge,
-                all_muc_edges
-            );
+fn register_conn_edge<GH>(
+    membership: &MucIdMap,
+    mucs: &mut [MinimumUnionCycle<GH>],
+    bridge: &Edge,
+)
+where
+    GH: GetConnectedComponentSizes
+        + ExtendWith<GH>
+        + GetEdges
+        + GetNeighborsForNode
+        + GetNodeIdRange
+        + HasMapForNode
+        + InsertEdge
+        + InsertNode
+        + MappedNodes
+        + NumEdges
+        + NumNodes,
+{
+    for (node, outside) in [(bridge.src, bridge.dst), (bridge.dst, bridge.src)] {
+        let id = membership.mucid_for_node(node);
+        if let Err(error) = mucs[id.val()].insert_conn_vertex(node, outside) {
+            error!("could not register MUC connection at {node:?}: {error:?}");
         }
     }
 }

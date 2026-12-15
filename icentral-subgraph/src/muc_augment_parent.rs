@@ -26,7 +26,7 @@ impl MucAugmentParent for SubGraph {
 
         if tmp_conn_vertex_map.has_mapping_for_node(source) {
 
-            self.update_all_sigmas(parent,v_n);
+            self.update_sigmas(parent, v_n);
 
             let new_parent: NodeId = self.label_map_inout(parent);
 

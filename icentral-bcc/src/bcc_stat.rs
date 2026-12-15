@@ -1,10 +1,7 @@
 // ---------------- [ File: icentral-bcc/src/bcc_stat.rs ]
 crate::ix!();
 
-/**
-  | TODO remove
-  |
-  */
+/// Work and timings for a biconnected-component update.
 #[derive(Default,Debug)]
 pub struct BiconnectedComponentsStat {
 

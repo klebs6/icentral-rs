@@ -1,233 +1,143 @@
 // ---------------- [ File: icentral-operation-update/src/update.rs ]
 crate::ix!();
 
-pub fn update_bc_for_graph<GH>(
-    scores:      &mut BetweennessScores,
-    graph:       &Graph<GH>,
-    comp_type:   CompType,
-    mut edge:    Edge,
-    num_threads: usize,
-    op:          Operation)
--> Result<(), BetweennessCentralityError>
-where Graph<GH>: MappedNodes + GetNodeIdRange + FindEdgeBccWithComponent<GH>
-{
-    let mut component = Component::new_from_graph_ref(graph, "update_bc_for_graph::component");
-
-    let mut delta_bc_of_vertices = graph.create_scores_vector();
-
-    icentral(
-        num_threads,
-        &mut delta_bc_of_vertices, 
-        arcmut![component],
-        edge, 
-        Some(op)
-    )?;
-
-    for i in 0..delta_bc_of_vertices.len() {
-
-        let id = NodeId::from(i);
-
-        scores.increase_score_for_node(
-            id, 
-            delta_bc_of_vertices.score_for_node(id)
-        );
+fn check_update_input<GH>(
+    scores: &BetweennessScores,
+    graph: &Graph<GH>,
+    edge: Edge,
+    op: Operation,
+) -> Result<(), BetweennessCentralityError> {
+    if scores.len() != graph.num_nodes() {
+        return Err(BetweennessCentralityError::DataMismatch {
+            msg: format!("expected {} scores, found {}", graph.num_nodes(), scores.len()),
+        });
     }
+    for node in [edge.src, edge.dst] {
+        if !HasMapForNode::has_map_for_node(graph, node) {
+            return Err(BetweennessCentralityError::no_key(node.val()));
+        }
+    }
+    if edge.src == edge.dst {
+        return Err(BetweennessCentralityError::DataMismatch {
+            msg: format!("self-loop {edge:?} is outside simple graph update mode"),
+        });
+    }
+    match (op, graph.edges().connects(edge.src, edge.dst)) {
+        (Operation::Insertion, true) =>
+            Err(BetweennessCentralityError::DuplicateEdgeInsertion { edge }),
+        (Operation::Deletion, false) => Err(BetweennessCentralityError::DataMismatch {
+            msg: format!("cannot delete absent edge {edge:?}"),
+        }),
+        _ => Ok(()),
+    }
+}
 
+fn project_scores(
+    scores: &mut BetweennessScores,
+    component: &Component,
+    delta: &BetweennessScores,
+) -> Result<(), BetweennessCentralityError> {
+    let local_ids = delta.nodeid_range();
+    for &local in &local_ids {
+        let original = component.label_map_inout(local);
+        if !scores.contains_node(original) {
+            return Err(BetweennessCentralityError::no_key(original.val()));
+        }
+    }
+    for local in local_ids {
+        scores.increase_score_for_node(component.label_map_inout(local), delta.score_for_node(local));
+    }
     Ok(())
+}
+
+pub fn update_bc_for_graph<GH>(
+    scores: &mut BetweennessScores,
+    graph: &Graph<GH>,
+    _comp_type: CompType,
+    edge: Edge,
+    num_threads: usize,
+    op: Operation,
+) -> Result<(), BetweennessCentralityError> {
+    check_update_input(scores, graph, edge, op)?;
+    let component = Component::new_from_graph_ref(graph, "graph score update");
+    let mut local_delta = BetweennessScores::new(component.num_nodes(), "graph score delta");
+    let edge = Edge::new(
+        component.label_map_outin(edge.src),
+        component.label_map_outin(edge.dst),
+    );
+    let component = arcmut![component];
+    icentral(num_threads, &mut local_delta, component.clone(), edge, Some(op))?;
+    let component = component.lock()?;
+    project_scores(scores, &component, &local_delta)
 }
 
 pub fn execute_biconnected_component_update_operation<GH>(
-    graph:     &mut Graph<GH>, 
+    graph: &mut Graph<GH>,
     component: &mut Component,
-    edge:      &mut Edge,
-    op:        &Operation
-) 
-where 
-    Graph<GH>
-    : RemoveEdge
-    + FindEdgeBccWithComponent<GH>,
-
-    GH
-    : ConnectedComponentSize
-    + MappedNodes
-    + NumNodes
-    + BccGraphHashInterface
-    + GetEdges
-    + HasEdge
-    + RemoveEdge
-    + GetNeighborsForNode
-    + GetNodeIdRange
-    + Named
-    + CreateNamedEmpty
+    edge: &mut Edge,
+    op: &Operation,
+) -> Result<(), BetweennessCentralityError>
+where
+    GH: BccGraphHashInterface + GetNeighborsForNode + GetNodeIdRange + RemoveEdge,
 {
     match op {
-
-        Operation::Insertion => {
-
-            // IMP: assumes @edge is not in
-            // @graph, @edge will not be in @component
-            //
-            graph.find_edge_bcc_with_component(component, edge);
-        }
-
-        Operation::Deletion => {
-
-            // IMP: assumes @edge is not in
-            // @graph, @edge will not be in @component
-            //
-            //      (remove @edge from @graph)
-            graph.remove_edge(&edge);
-            graph.find_edge_bcc_with_component(component, edge);
-            graph.insert_edge(&edge);
-        }
+        Operation::Insertion => graph.find_edge_bcc_with_component(component, edge)?,
+        Operation::Deletion => graph.prepare_edge_bcc(component, edge, true)?,
     }
-
-    // DEBUG
-    //
-    // printf(
-    //   "BiconnectedComponents # vertices [%d], # edges [%d] ", 
-    //   component.subgraph.len(), 
-    //   component.subgraph.num_edges()
-    // );
-    //
-    // map @edge to the new edge
 
     edge.src = component.label_map_outin(edge.src);
     edge.dst = component.label_map_outin(edge.dst);
-
-    if op.is_deletion() {
-        component.insert_edge_between_nodes(edge.src, edge.dst);
-    }
+    Ok(())
 }
 
 pub fn update_bc_for_biconnected_component<GH>(
-    scores:      &mut BetweennessScores,
-    graph:       &mut Graph<GH>,
-    comp_type:   CompType,
-    mut edge:    Edge,
+    scores: &mut BetweennessScores,
+    graph: &mut Graph<GH>,
+    _comp_type: CompType,
+    edge: Edge,
     num_threads: usize,
-    op:          Operation)
--> Result<(), BetweennessCentralityError>
-where GH
-: ConnectedComponentSize
-+ MappedNodes
-+ NumNodes
-+ GetEdges
-+ HasEdge
-+ RemoveEdge
-+ GetNeighborsForNode
-+ GetNodeIdRange
-+ Named
-+ CreateNamedEmpty
-+ BccGraphHashInterface
+    op: Operation,
+) -> Result<(), BetweennessCentralityError>
+where
+    GH: BccGraphHashInterface + GetNeighborsForNode + GetNodeIdRange + RemoveEdge,
 {
-    let mut component = Component::new_biconnected("update_bc_for_biconnected_component::component");
+    check_update_input(scores, graph, edge, op)?;
+    let mut component = Component::new_biconnected("biconnected score update");
+    let mut local_edge = edge;
+    execute_biconnected_component_update_operation(graph, &mut component, &mut local_edge, &op)?;
 
-    execute_biconnected_component_update_operation(
-        graph,
-        &mut component,
-        &mut edge,
-        &op
-    );
-
-    let mut delta_bc_of_vertices = graph.create_scores_vector();
-
-    let component = arcmut![component];
-
-    icentral(
-        num_threads,
-        &mut delta_bc_of_vertices, 
-        component.clone(), 
-        edge, 
-        Some(op)
-    )?;
-
-    if let component = component.lock()? {
-
-        for node in delta_bc_of_vertices.nodeid_range() {
-
-            let actual_node_id: NodeId = component.label_map_inout(node);
-
-            scores.increase_score_for_node(
-                actual_node_id, 
-                delta_bc_of_vertices.score_for_node(node)
-            );
-        }
+    // A bridge edit changes paths beyond the two-vertex block on both sides.
+    if component.num_nodes() == 2 {
+        return update_bc_for_graph(scores, graph, CompType::Graph, edge, num_threads, op);
     }
 
-    Ok(())
+    let mut local_delta = BetweennessScores::new(component.num_nodes(), "biconnected score delta");
+    let component = arcmut![component];
+    icentral(num_threads, &mut local_delta, component.clone(), local_edge, Some(op))?;
+    let component = component.lock()?;
+    project_scores(scores, &component, &local_delta)
 }
 
-/**
-  | For edge additions, the edge must not
-  | be in the graph
-  | 
-  | For edge deletions, the edge must not
-  | be a bridge
-  |
-  | Updates the BC values in @scores in place
-  | for nodes in @graph using @comp_type
-  | decomposition
-  | 
-  | TODO: should handle all kinds of decompositions
-  | (graph/BiconnectedComponents/MinimumUnionCycle)
-  | 
-  | IMP: assumes @scores is the right size
-  | and has BC values
-  |
-  */
+/// Add the score changes for an edit without applying the edit to the graph.
 pub fn update_bc<GH>(
-    scores:      &mut BetweennessScores,
-    graph:       &mut Graph<GH>,
-    comp_type:   CompType,
-    mut edge:    Edge,
+    scores: &mut BetweennessScores,
+    graph: &mut Graph<GH>,
+    comp_type: CompType,
+    edge: Edge,
     num_threads: Option<usize>,
-    op:          Option<Operation>)
--> Result<(), BetweennessCentralityError>
-where Graph<GH>
-: MappedNodes
-+ GetNodeIdRange
-, GH
-: HasEdge
-+ ConnectedComponentSize
-+ CreateNamedEmpty
-+ GetEdges
-+ GetNeighborsForNode
-+ GetNodeIdRange
-+ InsertEdge
-+ MappedNodes
-+ NumEdges
-+ NumNodes
-+ RemoveEdge
-+ Named
+    op: Option<Operation>,
+) -> Result<(), BetweennessCentralityError>
+where
+    GH: BccGraphHashInterface + GetNeighborsForNode + GetNodeIdRange + RemoveEdge,
 {
-    let num_threads:     usize = num_threads.unwrap_or(1);
-    let op:          Operation = op.unwrap_or(Operation::Insertion);
-
+    let num_threads = num_threads.unwrap_or(1);
+    let op = op.unwrap_or(Operation::Insertion);
     match comp_type {
-
-        CompType::Graph => update_bc_for_graph(
-            scores,
-            graph,
-            comp_type,
-            edge,
-            num_threads,
-            op
-        )?,
-
-        CompType::BiconnectedComponent => update_bc_for_biconnected_component(
-            scores,
-            graph,
-            comp_type,
-            edge,
-            num_threads,
-            op
-        )?,
-
-        CompType::MinimumUnionCycle => {
-            unimplemented!();
-        }
+        CompType::BiconnectedComponent =>
+            update_bc_for_biconnected_component(scores, graph, comp_type, edge, num_threads, op),
+        // Minimum-union-cycle mode can use the same exact graph update when
+        // no minimum-union-cycle index accompanies the request.
+        CompType::Graph | CompType::MinimumUnionCycle =>
+            update_bc_for_graph(scores, graph, comp_type, edge, num_threads, op),
     }
-
-    Ok(())
 }

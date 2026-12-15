@@ -4,7 +4,6 @@ crate::ix!();
 impl<GH> FindConnVerts for Graph<GH> 
 where GH
 : GetEdges
-+ ClearMucs
 + ExtendWith<GH>
 + GetConnectedComponentSizes
 + GetNeighborsForNode
@@ -12,7 +11,6 @@ where GH
 + HasMapForNode
 + InsertEdge
 + InsertNode
-+ IsValid
 + MappedNodes
 + NumEdges
 + NumNodes

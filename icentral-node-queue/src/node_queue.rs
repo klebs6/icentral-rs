@@ -1,11 +1,12 @@
 // ---------------- [ File: icentral-node-queue/src/node_queue.rs ]
 crate::ix!();
+use std::collections::VecDeque;
 
 ///-----------------
 #[derive(Debug)]
 pub struct NodeIdQueue {
     name: String,
-    data: Queue<NodeId>,
+    data: VecDeque<NodeId>,
 }
 
 impl Named for NodeIdQueue {
@@ -20,7 +21,7 @@ impl CreateNamedEmpty for NodeIdQueue {
     fn empty(name: &str) -> Self {
         Self {
             name: name.to_owned(),
-            data: Queue::default(),
+            data: VecDeque::new(),
         }
     }
 }
@@ -35,7 +36,7 @@ impl NodeIdQueue {
 
         debug!("peeking the NodeIdQueue {} of len: {}", self.name, self.len());
 
-        self.data.peek()
+        self.data.front().copied()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -62,12 +63,12 @@ impl NodeIdQueue {
 
         debug!("enqueuing NodeId {} into NodeIdQueue {}", n, self.name);
 
-        self.data.queue(n);
+        self.data.push_back(n);
     }
 
     pub fn dequeue(&mut self) -> Option<NodeId> {
 
-        let maybe_node = self.data.dequeue();
+        let maybe_node = self.data.pop_front();
 
         if let Some(node) = maybe_node {
 

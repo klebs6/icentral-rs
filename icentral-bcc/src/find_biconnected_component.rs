@@ -3,6 +3,7 @@ crate::ix!();
 
 pub trait FindBiconnectedComponent {
 
+    /// Enumerate edge blocks of a graph with node IDs in `0..num_nodes()`.
     fn find_bicon_component<GH: BccGraphHashInterface>(&mut self, out_vec: &mut Vec<GH>);
 }
 
@@ -10,42 +11,22 @@ impl<T> FindBiconnectedComponent for T
 where T: Sized + NumNodes + Named + GetNeighborsForNode
 {
     fn find_bicon_component<GH: BccGraphHashInterface>(&mut self, out_vec: &mut Vec<GH>) {
-
-        debug!("initiating Graph::find_bicon_component");
-
-        let size = self.num_nodes();
-        
-        let mut time: f64 = 0.0;
-
-        let mut u: NodeId = NodeId::zero();
-
-        let color_vec_name = name![self.name(), "find_bicon_component::color_vec"];
-        let pred_vec_name  = name![self.name(), "find_bicon_component::pred_vec"];
-        let distances_name = name![self.name(), "find_bicon_component::distances"];
-        let low_vec_name   = name![self.name(), "find_bicon_component::low_vec"];
-
-        let mut color_vec = ColorMap::new(size, color_vec_name);
-        let mut pred_vec  = PredecessorMap::new(size, pred_vec_name);
-
-        let mut distances = DistanceMap::new(size, distances_name);
-        let mut low_vec   = DistanceMap::new(size, low_vec_name);
-
-        let mut edge_stack: Stack::<Edge> = default!();
-
-        let mut ctx = BccDfsVisitorContext {
-            color_vec:  &mut color_vec, 
-            low_vec:    &mut low_vec, 
-            distances:  &mut distances, 
-            pred_vec:   &mut pred_vec, 
-            edge_stack: &mut edge_stack, 
-            time:       &mut time, 
-        };
-
-        bcc_dfs_visitor(
-            self,
-            u, 
-            &mut ctx,
-            out_vec
-        );
+        let mut blocks = Vec::new();
+        let mut result = Ok(());
+        crate::bcc_dfs_visitor::walk_edge_blocks(self, NodeIdRange::new(0, self.num_nodes()), None, |edges| {
+            let mut block = GH::empty("bcc");
+            for edge in edges {
+                if let Err(error) = block.insert_edge(edge) {
+                    result = Err(error);
+                    return true;
+                }
+            }
+            blocks.push(block);
+            false
+        });
+        match result {
+            Ok(()) => out_vec.extend(blocks),
+            Err(error) => error!("could not construct biconnected components: {error:?}"),
+        }
     }
 }

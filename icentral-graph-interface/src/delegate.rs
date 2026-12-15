@@ -11,7 +11,8 @@ crate::ix!();
                     pub fn [<$tag _parents_for_node>](&self, n: NodeId) -> Vec<NodeId>;
 
                     #[call(insert_edge)]
-                    pub fn [<$tag _insert_edge>](&mut self, e: &Edge);
+                    pub fn [<$tag _insert_edge>](&mut self, e: &Edge)
+                        -> Result<(),BetweennessCentralityError>;
 
                     #[call(init_dbg_iteration)]
                     pub fn [<$tag _init_dbg_iteration>](&mut self, s: NodeId);

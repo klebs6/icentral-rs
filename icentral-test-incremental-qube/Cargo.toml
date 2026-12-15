@@ -75,3 +75,6 @@ keywords = [
 license = "MIT OR Apache-2.0"
 name = "icentral-test-incremental-qube"
 version = "0.1.1"
+
+[dev-dependencies]
+icentral-graph-hash = { path = "../icentral-graph-hash" }

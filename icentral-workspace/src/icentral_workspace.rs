@@ -1,22 +1,10 @@
 // ---------------- [ File: icentral-workspace/src/icentral_workspace.rs ]
 crate::ix!();
 
-/**
-  | Stores the information used in one iteration
-  | of iCentral
-  | 
-  | Namely, \sigma \parents \delta \D \S both before
-  | edge insertion and after edge insertion
-  | 
-  | TODO study the effectiveness of storing
-  | old/new
-  | 
-  | TODO reconsider what to store and what
-  | not to (after the iCentral is implemented)
-  | 
-  | TODO reconsider the names of the structures
-  |
-  */
+/// State for one source in an incremental betweenness update.
+///
+/// Original and updated shortest-path counts and dependencies remain separate
+/// so the reverse passes can subtract the old contribution and add the new one.
 #[derive(Clone)]
 pub struct ICentralWorkspace {
     parents:            ParentsMap,
@@ -68,43 +56,26 @@ impl ICentralWorkspace {
         self.new_sigmas = other.clone();
     }
 
-    /// fix order of workspace.stack
-    ///
-    /// IMP::THIS CAN BE MADE much BETTER!
-    ///
-    /// HEAP FOR EXAMPLE
-    ///
-    /// EVEN THE SWAPPING CAN BE DONE MORE EFFICIENTLY
-    ///
-    /// for now it's not a bottleneck
-    ///
+    /// Restore forward BFS order after distances change, preserving ties.
     pub fn fix_order_of_workspace_stack(&mut self) 
     {
-        for i in 1..self.stack.len() {
+        for index in 1..self.stack_len() {
+            let node = self.stack_node_at_index(index);
+            let distance = self.distance(node);
+            let mut position = index;
 
-            let im1 = self.stack_node_at_index(i - 1);
-            let i0  = self.stack_node_at_index(i);
-
-            if self.distance(im1) > self.distance(i0) {
-
-                let mut j: usize = i;
-
-                let jm1 = self.stack_node_at_index(j - 1);
-                let j0  = self.stack_node_at_index(j);
-
-                while self.distance(jm1) > self.distance(j0) {
-
-                    let tmp: NodeId = self.stack_node_at_index(j - 1);
-
-                    self.stack_set_node_at_index(
-                        j - 1, 
-                        self.stack_node_at_index(j)
-                    );
-
-                    self.stack_set_node_at_index(j, tmp);
-
-                    j -= 1;
+            while position > 0 {
+                let previous = self.stack_node_at_index(position - 1);
+                if self.distance(previous) > distance {
+                    self.stack_set_node_at_index(position, previous);
+                    position -= 1;
+                } else {
+                    break;
                 }
+            }
+
+            if position != index {
+                self.stack_set_node_at_index(position, node);
             }
         }
     }
@@ -143,6 +114,10 @@ impl ICentralWorkspace {
     {
         if self.distance_is_farther_than_one_away(w,v) {
 
+            if self.distance_is_infinite(w) {
+                self.stack_push(w);
+            }
+
             self.set_distance_one_step_away(w,v);
 
             self.clear_node_parents(w);
@@ -172,7 +147,7 @@ impl ICentralWorkspace {
 
             if self.distance_is_one_step_away(w,v) {
 
-                self.inc_sigmas_set_sigma_value_for_node(
+                self.inc_sigmas_increment_sigma_value_for_node(
                     w, 
                     self.inc_sigmas_sigma_value_for_node(v)
                 );
@@ -312,7 +287,7 @@ impl ICentralWorkspace {
     {
         if component.has_articulation_point(source) {
 
-            ///TODO: is this sigma or delta ratio?
+            // The fraction of shortest paths through this parent weights the child's dependency.
             self.update_new_capital_deltas_with_new_sigma_ratio(v_p,v_n);
         }
     }
@@ -587,7 +562,7 @@ impl fmt::Debug for ICentralWorkspace {
 
 impl CreateNamedEmpty for ICentralWorkspace {
 
-    /// TODO: try to eliminate this if possible
+    /// Create an empty workspace backed by maps for sparse node IDs.
     fn empty(name: &str) -> Self  {
 
         let parents_name            = name![name, "parents"];

@@ -14,37 +14,15 @@ pub fn brandes_iter(
     workspace: &mut ICentralWorkspace) 
 -> Result<(),BetweennessCentralityError>  
 {
-    let component_len = component.lock()?.num_nodes();
+    let mut component = component.lock()?;
+    let component_len = component.num_nodes();
 
     debug!("running Brandes iteration from source={}, component_len={}", source, component_len);
 
     workspace.init_all(component_len);
 
-    if let mut component = component.lock()? {
-
-        debug!("locked component");
-
-        debug!("brandes_iter, initiating bbfs from source={}", source);
-
-        bbfs(
-            None, 
-            workspace, 
-            &component,
-            source
-        );
-
-        debug!("brandes_iter, initiating rbfs from source={}", source);
-
-        rbfs(
-            scores, 
-            &mut component, 
-            source, 
-            workspace, 
-            Some(RbfsOperation::Addition),
-        );
-
-        debug!("unlocking component");
-    }
+    bbfs(None, workspace, &component, source)?;
+    rbfs(scores, &mut component, source, workspace, Some(RbfsOperation::Addition))?;
 
     debug!(
         "ending brandes iteration from source {} with scores: {:#?}, workspace: {:#?}", 
@@ -59,15 +37,29 @@ pub fn brandes_iter(
 pub fn brandes_block(
     delta_bc_of_vertices: Arc<Mutex<Vec<f64>>>,
     component:                 Arc<Mutex<Component>>,
-    source_vec:           Arc<Mutex<Vec<NodeId>>>)
+    source_vec:           Arc<Mutex<Vec<NodeId>>>) -> Result<(),BetweennessCentralityError>
 {
-    todo!();
-        /*
-        //    workspace_t workspace;
-        //    for(node_id_t s = 0; s < component.subgraph.len(); ++s) {
-        //        brandes_iter(scores, component, s, workspace);
-        //    }
-        */
+    let len = component.lock()?.num_nodes();
+    let sources = source_vec.lock()?.clone();
+    let mut workspace = ICentralWorkspace::new_init_all(len, "brandes block");
+    let mut local = BetweennessScores::new(len, "brandes block scores");
+    for source in sources {
+        if source.val() >= len {
+            return Err(BCError::no_key(source.val()));
+        }
+        brandes_iter(&mut local, component.clone(), source, &mut workspace)?;
+    }
+    let mut totals = delta_bc_of_vertices.lock()?;
+    if totals.is_empty() {
+        totals.resize(len, 0.0);
+    }
+    if totals.len() != len {
+        return Err(BCError::DataMismatch { msg: format!("expected {len} scores, got {}", totals.len()) });
+    }
+    for (node, score) in totals.iter_mut().enumerate() {
+        *score += local.score_for_node(NodeId::from(node));
+    }
+    Ok(())
 }
 
 pub fn brandes_betweenness_centrality_iteration<G: NumNodes + GetNeighborsForNode>(
@@ -100,7 +92,7 @@ pub fn brandes_betweenness_centrality<G: GetNeighborsForNode + NumNodes + Create
 
     for nodeid in NodeIdRange::new(0,graph.num_nodes()) {
 
-        brandes_betweenness_centrality_iteration(graph, nodeid, &mut scores);
+        brandes_betweenness_centrality_iteration(graph, nodeid, &mut scores)?;
     }
 
     scores.halve();
@@ -131,7 +123,7 @@ pub fn brandes_bc<G: NumNodes + GetNeighborsForNode + CreateScoresVector + GetLi
             graph, 
             node, 
             &mut scores
-        );
+        )?;
     }
 
     if max_iter.is_none() {
@@ -184,7 +176,7 @@ pub fn brandes_bc_hash_out<G: NumNodes + GetNeighborsForNode + NumNodes + Mapped
             graph, 
             node, 
             &mut scores
-        );
+        )?;
     }
 
     if max_iter.is_none() {

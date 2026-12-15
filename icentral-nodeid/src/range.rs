@@ -23,16 +23,11 @@ impl NodeIdRange {
 impl IntoIterator for NodeIdRange {
 
     type Item     = NodeId;
-    type IntoIter = std::vec::IntoIter<Self::Item>;
+    type IntoIter = std::iter::Map<std::ops::Range<usize>, fn(usize) -> NodeId>;
 
     fn into_iter(self) -> Self::IntoIter {
 
-        let start = self.start;
-        let end   = start + self.len;
-
-        let vec: Vec<NodeId> = (start..end).map(|x| NodeId::from(x)).collect();
-
-        vec.into_iter()
+        (self.start..self.start + self.len).map(NodeId::from)
     }
 }
 

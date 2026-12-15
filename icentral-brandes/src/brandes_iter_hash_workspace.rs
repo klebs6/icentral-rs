@@ -136,8 +136,9 @@ impl BrandesIterHashWorkspace {
 
             if node != source {
 
-                //TODO: possibly want to
-                //auto-vivify
+                if !scores.contains_node(node) {
+                    return Err(BCError::no_key(node.val()));
+                }
                 let pair_dep_for_node = self.pair_dependency_for_node(node);
 
                 debug!("node={} != source={}, updating betweenness scores for node with pair_dependency value={}", node, source, pair_dep_for_node);

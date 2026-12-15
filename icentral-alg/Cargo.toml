@@ -1,11 +1,15 @@
 [[bin]]
 name = "icentral"
 path = "src/main.rs"
+# The CLI and the facade library otherwise overwrite doc/icentral/index.html.
+# The CLI contract is documented in the icentral-alg library below.
+doc = false
 
 [dependencies]
 disable_macro = "0.3.6"
 libc = "0.2"
 renew-traits = "0.1.0"
+tempfile = "3"
 
 [dependencies.icentral-3p]
 path = "../icentral-3p"
@@ -17,6 +21,10 @@ version = "0.1.1"
 
 [dependencies.icentral-bcc]
 path = "../icentral-bcc"
+version = "0.1.1"
+
+[dependencies.icentral-brandes]
+path = "../icentral-brandes"
 version = "0.1.1"
 
 [dependencies.icentral-component]
@@ -146,5 +154,13 @@ name = "icentral-alg"
 repository = "https://github.com/your-repo/icentral-alg"
 version = "0.1.1"
 
-[target.'cfg(target_feature = "mpi")'.dependencies.mpi]
+[features]
+mpi = ["dep:mpi"]
+
+[dependencies.mpi]
+optional = true
 version = "0.8.0"
+
+[[example]]
+name = "kdd_mpi"
+required-features = ["mpi"]

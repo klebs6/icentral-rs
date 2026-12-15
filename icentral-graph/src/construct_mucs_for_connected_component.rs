@@ -5,6 +5,7 @@ impl<GH> ConstructMucsForConnectedComponent<GH> for Graph<GH>
 
 where GH
 : NumNodes
++ CreateNamedEmpty
 + ExtendWith<GH>
 + GetConnectedComponentSizes
 + GetEdges

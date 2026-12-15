@@ -1,48 +1,25 @@
 // ---------------- [ File: icentral-test-fast-brandes/src/test_fast_brandes_bc.rs ]
 crate::ix!();
-   
 
-#[test] fn test_fast_brandes_bc() -> Result<(),BetweennessCentralityError> {
+#[test]
+fn fast_brandes_splits_cycle_ties_and_includes_isolated_vertices(
+) -> Result<(), icentral_errors::BetweennessCentralityError> {
+    use icentral_edge::Edge;
+    use icentral_edges::InsertEdge;
+    use icentral_fast_brandes::fast_brandes_bc;
+    use icentral_graph::Graph;
+    use icentral_graph_hash::GraphHash;
+    use icentral_nodeid::NodeId;
+    use renew_traits::CreateNamedEmpty;
 
-    setup_test_logger![];
-
-    let start = Instant::now();
-
-    info!("Testing [brandes_BC] ... ");
-
-    //let mut graph = Graph::from_filename(".cpp/icentral/Erdos02.lcc.net");
-    let mut graph = Graph::from(GraphMock::Paper);
-
-    info!("running fast_brandes_bc...");
-
+    let mut graph = Graph::<GraphHash>::empty("cycle and isolate");
+    for (u, v) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+        graph.insert_edge(&Edge::new_with_ids(u, v))?;
+    }
+    graph.set_neighbors(NodeId::from(4), vec![]);
     let scores = fast_brandes_bc(&graph)?;
 
-    info!("finished fast_brandes_bc, running brandes_bc...");
-
-    let ref_scores = brandes_bc(&mut graph, None)?;
-
-    info!("finished brandes_bc");
-
-    for node in scores.nodeid_range() {
-
-        trace!("scores iter {}",node);
-
-        let diff = scores.score_for_node(node) - ref_scores.score_for_node(node);
-
-        if diff > EPS.into() {
-            return Err(BCError::mismatch_diff(diff, None));
-        }
-
-        // printf("[%f]  [%f]", scores.score_for_node(&v), ref_scores.score_for_node(&v));
-    }
-
-    let elapsed = Instant::now() - start;
-
-    info!("elapsed: {:?}", elapsed);
-
-    info!("scores: {:#?}", scores);
-
-    info!("ref_scores: {:#?}", ref_scores);
-
+    let actual = [0, 1, 2, 3, 4].map(|i| scores.score_for_node(NodeId::from(i)));
+    assert_eq!(actual, [0.5, 0.5, 0.5, 0.5, 0.0]);
     Ok(())
 }

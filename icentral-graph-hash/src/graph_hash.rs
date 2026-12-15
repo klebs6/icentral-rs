@@ -78,8 +78,13 @@ impl PairDependencyForNode for GraphHash {
 }
 
 impl ResetWith<GraphHash> for GraphHash {
-    fn reset_with(&mut self, g: &GraphHash) {
-        todo!();
+    fn reset_with(&mut self, graph: &GraphHash) {
+        let mut replacement = Self::empty(&self.name);
+        replacement.nodes_map.clone_from(&graph.nodes_map);
+        replacement.edges.clone_from(&graph.edges);
+        replacement.set_print_nodes(self.print_nodes.load(atomic::Ordering::Relaxed));
+        replacement.reinit_maps();
+        *self = replacement;
     }
 }
 
@@ -159,15 +164,18 @@ impl GraphHash {
 }
 
 impl<G> NewFromGraphRef<G> for GraphHash 
-where G: GetEdges
+where G: GetEdges + GetNodeIdRange
 {
 
     fn new_from_graph_ref(graph: &G, name: &str) -> Self {
 
         let mut x = GraphHash::empty(name);
 
+        for node in graph.nodeid_range() {
+            x.insert_node(node);
+        }
         for edge in graph.edges().iter() {
-            x.insert_edge(&edge);
+            x.insert_undirected_edge(edge);
         }
 
         x
@@ -184,14 +192,19 @@ impl NewFromCycleVec for GraphHash {
             x.insert_node(i);
         }
 
-        for i in 0..cycle_vec.len() {
-
-            for j in 0..cycle_vec.len() {
-
-                if i != j && shared_vertex(&cycle_vec[i], &cycle_vec[j]) 
-                {
-                    x.insert_edge(&Edge::new_with_ids(i, j));
+        let mut containing: HashMap<NodeId, Vec<usize>> = HashMap::new();
+        for (index, cycle) in cycle_vec.iter().enumerate() {
+            let mut vertices = HashSet::new();
+            for edge in cycle.edges() {
+                vertices.insert(edge.src);
+                vertices.insert(edge.dst);
+            }
+            for vertex in vertices {
+                let members = containing.entry(vertex).or_default();
+                for &other in members.iter() {
+                    x.insert_undirected_edge(&Edge::new_with_ids(other, index));
                 }
+                members.push(index);
             }
         }
 
@@ -249,6 +262,7 @@ impl BrandesIterUpdateDistancesAndPathForNeighbors for GraphHash {
 
     fn brandes_iter_update_dist_and_path_for_neighbors(&mut self, s: NodeId)
     {
+        debug!("starting Brandes traversal in {} from {}", self.name, s);
         while let Some(v) = self.dequeue() {
 
             self.stack.push(v);
@@ -266,7 +280,7 @@ impl BrandesIterUpdatePairDependenciesAndFill for GraphHash {
         scores: &mut BetweennessScores) 
     -> Result<(),BetweennessCentralityError> 
     {
-        for i in (0..=self.stack.len() - 1).rev() {
+        for i in (0..self.stack.len()).rev() {
 
             let w: NodeId = self.stack_node_at_index(i);
 
@@ -309,7 +323,7 @@ impl ReinitMapsForNode for GraphHash {
         self.path_counts.set_path_count_for_node(k, 0);
         self.new_path_counts.set_path_count_for_node(k, 0);
 
-        self.distances.set_distance_for_node(k, -1.0);
+        self.distances.set_distance_for_node(k, INFINITE_DISTANCE);
 
         self.pair_dependencies.set_pair_dependency_for_node(k, 0.0);
         self.new_pair_dependencies.set_pair_dependency_for_node(k, 0.0);
@@ -335,51 +349,40 @@ impl ReinitMaps for GraphHash {
 
 impl InsertNode for GraphHash {
     
-    fn insert_node(&mut self, id: NodeId) 
-    {
-        self.nodes_map.add_isolated_node(id);
+    fn insert_node(&mut self, id: NodeId) {
+        if !self.has_map_for_node(id) {
+            self.nodes_map.add_isolated_node(id);
+        }
+    }
+}
+
+impl GraphHash {
+    fn insert_undirected_edge(&mut self, edge: &Edge) {
+        if self.edges.connects(edge.src, edge.dst) {
+            return;
+        }
+        self.edges.insert_edge(*edge);
+        self.insert_node(edge.src);
+        self.insert_node(edge.dst);
+        self.nodes_map.add_edge(edge);
+    }
+
+    fn remove_undirected_edge(&mut self, edge: &Edge) {
+        self.edges.unlink_all(edge.src, edge.dst);
+        self.nodes_map.unlink_edge(edge);
     }
 }
 
 impl InsertEdge for GraphHash {
-    
-    fn insert_edge(&mut self, edge: &Edge)
-    -> Result<(),BetweennessCentralityError> 
-    {
-        let redge = edge.reversed();
-
-        if self.edges.has_edge(&edge)
-        || self.edges.has_edge(&redge)
-        {
-            return Ok(());
-
-        } else {
-
-            self.edges.insert_edge(*edge);
-        }
-
-        self.insert_node(edge.src);
-        self.insert_node(edge.dst);
-
-        self.nodes_map.add_edge(&edge);
-
+    fn insert_edge(&mut self, edge: &Edge) -> Result<(), BetweennessCentralityError> {
+        self.insert_undirected_edge(edge);
         Ok(())
     }
 }
 
 impl RemoveEdge for GraphHash {
-
-    fn remove_edge(&mut self, edge: &Edge)
-    -> Result<(),BetweennessCentralityError> 
-    {
-        self.edges.remove_edge(&edge);
-
-        let redge = edge.reversed();
-
-        self.edges.remove_edge(&redge);
-
-        self.nodes_map.unlink_edge(edge);
-
+    fn remove_edge(&mut self, edge: &Edge) -> Result<(), BetweennessCentralityError> {
+        self.remove_undirected_edge(edge);
         Ok(())
     }
 }
@@ -406,13 +409,10 @@ impl GetConnectedComponentSizes for GraphHash {
             &visited_map_name
         );
 
-        for id in visited_map.iter_unvisited() {
-
-            self.conn_comp_sizes_step(
-                &mut visited_map, 
-                id, 
-                &mut out_vec
-            );
+        for id in self.nodes_map.mapped_nodes() {
+            if visited_map.unvisited(id) {
+                self.conn_comp_sizes_step(&mut visited_map, id, &mut out_vec);
+            }
         }
 
         Ok(out_vec)
@@ -426,9 +426,7 @@ impl ExtendWith<GraphHash> for GraphHash {
     fn extend_with(&mut self, other: &GraphHash) 
         -> Result<(),Self::Error>
     {
-        self.nodes_map.extend_with(
-            &other.nodes_map
-        );
+        self.nodes_map.extend_with(&other.nodes_map)?;
 
         self.edges.extend(
             &other.edges
@@ -471,9 +469,8 @@ impl RemoveBridges for GraphHash {
 
         debug!("removing bridges...");
 
-        for bridge in bridge_vec.iter() {
-
-            self.remove_edge(&bridge);
+        for bridge in &bridge_vec {
+            self.remove_undirected_edge(bridge);
         }
     }
 }
@@ -578,7 +575,7 @@ impl GraphHash {
 
             for &nbr in nbrs_vec.iter() {
 
-                self.insert_edge(&Edge::new(node, nbr));
+                self.insert_undirected_edge(&Edge::new(node, nbr));
 
                 if visited_map.unvisited(nbr) {
 
@@ -731,32 +728,38 @@ impl GraphHash {
     pub fn find_single_source_shortest_paths_step(
         &self, 
         v:                            NodeId, 
-        id:                           NodeId, 
+        _id:                          NodeId,
         single_source_shortest_paths: &mut DistanceMap,
         queue:                        &mut NodeIdQueue) 
     {
-        let nbr_vec = self.neighbors(v);
+        self.enqueue_unreached_neighbors(v, single_source_shortest_paths, queue, None);
+    }
 
-        for &nbr in nbr_vec.iter() {
-
-            if single_source_shortest_paths.is_infinite(nbr) {
-
-                single_source_shortest_paths.set_distance_for_node(
-                    nbr, 
-                    single_source_shortest_paths.distance(v) + 1.0
-                );
-
+    fn enqueue_unreached_neighbors(
+        &self,
+        node: NodeId,
+        distances: &mut DistanceMap,
+        queue: &mut NodeIdQueue,
+        excluded_edge: Option<&Edge>,
+    ) {
+        for nbr in self.neighbors(node) {
+            if !excluded_edge.is_some_and(|edge| edge.connects_nodes(node, nbr))
+                && distances.is_infinite(nbr)
+            {
+                distances.set_one_step_away(nbr, node);
                 queue.enqueue(nbr);
             }
         }
     }
-}
 
-impl FindSingleSourceShortestPaths for GraphHash {
-
-    fn find_single_source_shortest_paths(&self, id: NodeId) 
-    -> Result<DistanceMap,BetweennessCentralityError>
-    {
+    fn shortest_paths_excluding(
+        &self,
+        id: NodeId,
+        excluded_edge: Option<&Edge>,
+    ) -> Result<DistanceMap, BetweennessCentralityError> {
+        if !self.has_map_for_node(id) {
+            return Err(BetweennessCentralityError::no_key(id.val()));
+        }
         let queue_name        = format!("sssp_queue_for_{}", id);
         let distance_map_name = format!("sssp_distance_map_for_{}", id);
 
@@ -771,15 +774,24 @@ impl FindSingleSourceShortestPaths for GraphHash {
 
         while let Some(v) = queue.dequeue() {
 
-            self.find_single_source_shortest_paths_step(
+            self.enqueue_unreached_neighbors(
                 v,
-                id,
                 &mut single_source_shortest_paths,
-                &mut queue
+                &mut queue,
+                excluded_edge,
             );
         }
 
         Ok(single_source_shortest_paths)
+    }
+}
+
+impl FindSingleSourceShortestPaths for GraphHash {
+    fn find_single_source_shortest_paths(
+        &self,
+        id: NodeId,
+    ) -> Result<DistanceMap, BetweennessCentralityError> {
+        self.shortest_paths_excluding(id, None)
     }
 }
 
@@ -792,16 +804,10 @@ impl FindPruningCounts for GraphHash {
     {
         let edge = Edge::new(src,dst);
 
-        // IMP: the edge (src, dst) must not be in
-        // the graph else doesn't make sense to
-        // count pruned BFS's
-        //
-        let insert: bool = self.has_edge(&edge);
-
-        self.remove_edge(&edge);
-
-        let src_distances = self.find_single_source_shortest_paths(edge.src)?;
-        let dst_distances = self.find_single_source_shortest_paths(edge.dst)?;
+        // Ignore the edited edge in both traversals without changing the graph.
+        let excluded = self.edges.connects(src, dst).then_some(&edge);
+        let src_distances = self.shortest_paths_excluding(src, excluded)?;
+        let dst_distances = self.shortest_paths_excluding(dst, excluded)?;
 
         let mut d0 = 0;
         let mut d1 = 0;
@@ -822,10 +828,162 @@ impl FindPruningCounts for GraphHash {
             }
         }
 
-        if insert {
-            self.insert_edge(&edge);
-        }
-
         Ok((d0,d1,d2))
     }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+    use icentral_graph::Graph;
+    use icentral_muc::*;
+
+    #[test]
+    fn sparse_brandes_reinitializes_distances_between_sources() {
+        let [a, middle, b, isolate] = [17, 81, 94, 111].map(NodeId::from);
+        let mut graph = GraphHash::empty("sparse path");
+        graph.insert_edge(&Edge::new(a, middle)).unwrap();
+        graph.insert_edge(&Edge::new(middle, b)).unwrap();
+        graph.insert_node(isolate);
+        let mut scores = graph.spawn_scores();
+        for (source, target) in [(a, b), (b, a)] {
+            graph.brandes_iter_init(source);
+            graph.brandes_iter_update_dist_and_path_for_neighbors(source);
+            assert_eq!(graph.distance(target), 2.0);
+            assert!(graph.distances.is_infinite(isolate));
+            assert_eq!(graph.stack_len(), 3);
+            graph.brandes_iter_update_pair_dependencies_and_fill(source, &mut scores).unwrap();
+        }
+        assert_eq!(
+            [a, middle, b, isolate].map(|node| scores.score_for_node(node)),
+            [0.0, 2.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn component_sizes_count_each_sparse_component_once() {
+        let mut graph = GraphHash::empty("path, pair and isolate");
+        for (u, v) in [(10, 22), (22, 30), (35, 60)] {
+            graph.insert_edge(&Edge::new_with_ids(u, v)).unwrap();
+        }
+        graph.insert_node(NodeId::from(93));
+        let mut sizes = graph.conn_comp_sizes().unwrap();
+        sizes.sort_unstable();
+        assert_eq!(sizes, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn empty_reverse_stack_leaves_scores_intact() {
+        let mut graph = GraphHash::empty("unstarted traversal");
+        let source = NodeId::zero();
+        let mut scores = BetweennessScores::new(1, "scores");
+        scores.increase_score_for_node(source, 3.0);
+        graph.brandes_iter_update_pair_dependencies_and_fill(source, &mut scores).unwrap();
+        assert_eq!(scores.score_for_node(source), 3.0);
+    }
+
+    #[test]
+    fn pruning_counts_keep_the_graph_intact_in_both_orientations() {
+        let [a, b, c, isolate, missing] = [17, 81, 94, 96, 111].map(NodeId::from);
+        let mut graph = GraphHash::empty("triangle with an isolate");
+        for edge in [Edge::new(a, b), Edge::new(b, c), Edge::new(c, a)] {
+            graph.insert_edge(&edge).unwrap();
+        }
+        graph.insert_node(isolate);
+        let neighbors = graph.neighbors(a);
+
+        assert_eq!(graph.find_pruning_counts_exp(b, a).unwrap(), (2, 0, 2));
+        assert_eq!(graph.find_pruning_counts_exp(a, b).unwrap(), (2, 0, 2));
+        assert!(matches!(
+            graph.find_pruning_counts_exp(a, missing),
+            Err(BetweennessCentralityError::NoKey { key: 111 })
+        ));
+        assert_eq!(graph.num_edges(), 3);
+        assert!(graph.has_edge(&Edge::new(a, b)));
+        assert_eq!(graph.neighbors(a), neighbors);
+    }
+
+    #[test]
+    fn repeated_insertion_and_reset_preserve_sparse_adjacency() {
+        let (a, b, isolated) = (NodeId::from(17), NodeId::from(81), NodeId::from(94));
+        let mut source = GraphHash::empty("sparse source");
+        source.insert_edge(&Edge::new(a, b)).unwrap();
+        source.insert_node(a);
+        source.insert_node(isolated);
+        assert_eq!(source.neighbors(a), vec![b]);
+
+        let mut graph = GraphHash::empty("reused hash graph");
+        graph.insert_edge(&Edge::new_with_ids(0, 1)).unwrap();
+        graph.reset_with(&source);
+        assert_eq!(graph.num_nodes(), 3);
+        assert_eq!(graph.num_edges(), 1);
+        assert_eq!(graph.neighbors(b), vec![a]);
+        assert!(graph.neighbors(isolated).is_empty());
+        assert!(!graph.has_map_for_node(NodeId::from(0)));
+        assert_eq!(graph.path_count_for_node(a), 0);
+    }
+    #[test]
+    fn graph_conversion_and_muc_rebuild_preserve_isolated_vertices() {
+        let mut graph = Graph::<GraphHash>::empty("mutable MUC index");
+        let [zero, one, two, three, four, five] = [17, 38, 71, 95, 112, 127].map(NodeId::from);
+        for node in [zero, one, two, three, four, five] {
+            graph.set_neighbors(node, Vec::new());
+        }
+        for (u, v) in [(zero, one), (one, two), (two, zero), (two, three), (three, four)] {
+            graph.insert_edge(&Edge::new(u, v)).unwrap();
+        }
+
+        let clone = GraphHash::new_from_graph_ref(&graph, "graph with an isolate");
+        assert_eq!(clone.num_nodes(), 6);
+        assert!(clone.neighbors(five).is_empty());
+        assert!(graph.has_edge(&Edge::new(zero, one)));
+        assert!(graph.has_edge(&Edge::new(one, zero)));
+        graph.find_mucs_fast().unwrap();
+        assert_eq!(graph.nodeid_to_mucid(zero), graph.nodeid_to_mucid(two));
+        assert_ne!(graph.nodeid_to_mucid(two), graph.nodeid_to_mucid(three));
+        assert_ne!(graph.nodeid_to_mucid(three), graph.nodeid_to_mucid(four));
+
+        graph.try_insert_edge_update_muc(&Edge::new(one, four)).unwrap();
+        let merged = graph.nodeid_to_mucid(zero);
+        for node in [one, two, three, four] {
+            assert_eq!(graph.nodeid_to_mucid(node), merged);
+        }
+        assert_ne!(graph.nodeid_to_mucid(five), merged);
+        assert_eq!(graph.muc(merged).num_edges(), 6);
+        graph.try_insert_edge_update_muc(&Edge::new(zero, three)).unwrap();
+        assert_eq!(graph.muc(merged).num_edges(), 7);
+
+        graph.find_muc_mcb().unwrap();
+        let merged = graph.nodeid_to_mucid(zero);
+        assert_eq!(graph.nodeid_to_mucid(four), merged);
+        assert_ne!(graph.nodeid_to_mucid(five), merged);
+        assert_eq!(graph.muc(merged).num_edges(), 7);
+    }
+
+    #[test]
+    fn failed_muc_merge_keeps_membership_and_existing_components() {
+        let mut graph = Graph::<GraphHash>::empty("MUC merge failure");
+        let path = vec![NodeId::from(17), NodeId::from(38), NodeId::from(71)];
+        for pair in path.windows(2) {
+            graph.insert_edge(&Edge::new(pair[0], pair[1])).unwrap();
+        }
+        graph.find_mucs_fast().unwrap();
+        let ids: Vec<_> = path.iter().map(|&node| graph.nodeid_to_mucid(node)).collect();
+        let poison = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = graph.muc(ids[0]).vertex_map().unwrap();
+            panic!("poison the source MUC's connection map");
+        }));
+        assert!(poison.is_err());
+
+        let edge = Edge::new(path[0], path[2]);
+        let result = graph.create_and_push_new_muc(&path, &edge, ids[0], ids[2]);
+        assert!(matches!(result, Err(BetweennessCentralityError::Poisoned { .. })));
+        assert_eq!(graph.num_edges(), 2);
+        assert_eq!(graph.get_num_mucs(), 3);
+        for (&node, id) in path.iter().zip(ids) {
+            assert_eq!(graph.nodeid_to_mucid(node), id);
+            assert!(graph.muc(id).is_valid());
+        }
+    }
+
 }

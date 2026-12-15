@@ -1,39 +1,28 @@
 // ---------------- [ File: icentral-graph/src/find_all_muc_subgraphs.rs ]
 crate::ix!();
 
-impl<GH> FindAllMucSubgraphs for Graph<GH> 
-
-where GH
-: GetEdges
-+ ClearMucs
-+ CreateNamedEmpty
-+ Debug
-+ ExtendWith<GH,Error=BetweennessCentralityError>
-+ FindConnectedComponents<GH,Error=BetweennessCentralityError>
-+ GetConnectedComponentSizes
-+ GetNeighborsForNode
-+ GetNodeIdRange
-+ HasMapForNode
-+ InsertEdge
-+ InsertNode
-+ IsValid
-+ MappedNodes
-+ NewFromCycleVec
-+ NewFromGraphRef<Self>
-+ NumEdges
-+ NumNodes
-+ RemoveBridges
+impl<GH> Graph<GH>
+where
+    Self: FindMucSubgraphs,
 {
-    /// find the disconnected subgraphs that will
-    /// result from the deletion of connection
-    /// vertices
-    ///
+    pub(crate) fn try_find_all_muc_subgraphs(&mut self) -> Result<(), BetweennessCentralityError> {
+        for index in 0..self.mucs.len() {
+            if let Err(error) = self.find_muc_subgraphs(mucid![index]) {
+                self.muc_index_current = false;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<GH> FindAllMucSubgraphs for Graph<GH>
+where
+    Self: FindMucSubgraphs,
+{
     fn find_all_muc_subgraphs(&mut self) {
-
-        debug!("finding MinimumUnionCycle subgraphs...");
-
-        for m in 0..self.mucs.len() {
-            self.find_muc_subgraphs(mucid![m]);
+        if let Err(error) = self.try_find_all_muc_subgraphs() {
+            error!("could not prepare minimum-union-cycle attachments: {error:?}");
         }
     }
 }

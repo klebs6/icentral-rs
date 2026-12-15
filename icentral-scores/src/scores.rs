@@ -100,6 +100,10 @@ impl BetweennessScores {
         self.data.clear();
     }
 
+    pub fn contains_node(&self, node: NodeId) -> bool {
+        self.data.contains(node)
+    }
+
     pub fn len(&self) -> usize {
         self.data.len()
     }

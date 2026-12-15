@@ -8,5 +8,4 @@ pub(crate) use icentral_edges::*;
 pub(crate) use icentral_errors::*;
 pub(crate) use icentral_mucid::*;
 pub(crate) use icentral_nodeid::*;
-pub(crate) use icentral_stats::*;
 pub(crate) use icentral_visit_markers::*;

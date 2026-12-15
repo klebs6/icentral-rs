@@ -1,7 +1,5 @@
 // ---------------- [ File: icentral-mock/src/mock_data.rs ]
 crate::ix!();
-   
-//-------------------------------------------[icentral/src/unit_tests.h]
 
 #[derive(Debug)]
 pub enum GraphMock {
@@ -10,86 +8,92 @@ pub enum GraphMock {
     Basic,
 }
 
+const PAPER_ZERO_EDGES: &[(usize, usize)] = &[
+    (0, 1),
+    (0, 3),
+    (1, 2),
+    (2, 3),
+    (2, 4),
+    (2, 7),
+    (3, 5),
+    (5, 6),
+];
+
+const PAPER_EDGES: &[(usize, usize)] = &[
+    (0, 0),
+    (1, 2),
+    (1, 4),
+    (2, 3),
+    (3, 4),
+    (3, 5),
+    (3, 8),
+    (4, 6),
+    (6, 7),
+];
+
+const BASIC_EDGES: &[(usize, usize)] = &[
+    (0, 1),
+    (1, 2),
+    (2, 3),
+    (3, 0),
+    (0, 4),
+    (4, 5),
+    (5, 6),
+    (6, 7),
+    (7, 8),
+    (8, 4),
+    (5, 9),
+    (9, 8),
+    (3, 10),
+    (10, 11),
+    (11, 12),
+    (12, 13),
+    (13, 14),
+    (14, 15),
+    (15, 10),
+    (2, 16),
+    (16, 17),
+    (17, 18),
+    (2, 19),
+];
+
 pub fn paper_edges_for_dachshund() -> Vec<(usize, usize)> {
-    vec![
-        (0,1),
-        (0,3),
-        (1,2),
-        (2,3),
-        (2,4),
-        (2,7),
-        (3,5),
-        (5,6),
-    ]
+    PAPER_ZERO_EDGES.to_vec()
 }
 
 impl Named for GraphMock {
-
-    fn name(&self) -> Cow<'_,str> {
+    fn name(&self) -> Cow<'_, str> {
         match self {
-            GraphMock::PaperZero => "paper-zero",
-            GraphMock::Paper     => "paper",
-            GraphMock::Basic     => "basic",
-        }.into()
+            Self::PaperZero => "paper-zero",
+            Self::Paper => "paper",
+            Self::Basic => "basic",
+        }
+        .into()
     }
 }
 
 impl GraphMock {
-
-    pub fn fill<G: ConnectNodeIds + InitWithSize>(&self, graph: &mut G)  {
+    /// Return the number of vertices and the edges of the fixture.
+    pub fn nodes_and_edges(&self) -> (usize, &'static [(usize, usize)]) {
         match self {
-            GraphMock::PaperZero => {
-                debug!("filling graph from GraphMock::PaperZero");
-                graph.init_size(8);
-                graph.connect_nodeids(NodeId::from(0),  NodeId::from(1));
-                graph.connect_nodeids(NodeId::from(0),  NodeId::from(3));
-                graph.connect_nodeids(NodeId::from(1),  NodeId::from(2));
-                graph.connect_nodeids(NodeId::from(2),  NodeId::from(3));
-                graph.connect_nodeids(NodeId::from(2),  NodeId::from(4));
-                graph.connect_nodeids(NodeId::from(2),  NodeId::from(7));
-                graph.connect_nodeids(NodeId::from(3),  NodeId::from(5));
-                graph.connect_nodeids(NodeId::from(5),  NodeId::from(6));
-            }
-            GraphMock::Paper => {
-                debug!("filling graph from GraphMock::Paper");
-                graph.init_size(9);
-                graph.connect_nodeids(NodeId::from(0),  NodeId::from(0));
-                graph.connect_nodeids(NodeId::from(1),  NodeId::from(2));
-                graph.connect_nodeids(NodeId::from(1),  NodeId::from(4));
-                graph.connect_nodeids(NodeId::from(2),  NodeId::from(3));
-                graph.connect_nodeids(NodeId::from(3),  NodeId::from(4));
-                graph.connect_nodeids(NodeId::from(3),  NodeId::from(5));
-                graph.connect_nodeids(NodeId::from(3),  NodeId::from(8));
-                graph.connect_nodeids(NodeId::from(4),  NodeId::from(6));
-                graph.connect_nodeids(NodeId::from(6),  NodeId::from(7));
-            }
-            GraphMock::Basic => {
-                debug!("filling graph from GraphMock::Basic");
-                graph.init_size(20);
-                graph.connect_nodeids(NodeId::from(0),  NodeId::from(1));
-                graph.connect_nodeids(NodeId::from(1),  NodeId::from(2));
-                graph.connect_nodeids(NodeId::from(2),  NodeId::from(3));
-                graph.connect_nodeids(NodeId::from(3),  NodeId::from(0));
-                graph.connect_nodeids(NodeId::from(0),  NodeId::from(4));
-                graph.connect_nodeids(NodeId::from(4),  NodeId::from(5));
-                graph.connect_nodeids(NodeId::from(5),  NodeId::from(6));
-                graph.connect_nodeids(NodeId::from(6),  NodeId::from(7));
-                graph.connect_nodeids(NodeId::from(7),  NodeId::from(8));
-                graph.connect_nodeids(NodeId::from(8),  NodeId::from(4));
-                graph.connect_nodeids(NodeId::from(5),  NodeId::from(9));
-                graph.connect_nodeids(NodeId::from(9),  NodeId::from(8));
-                graph.connect_nodeids(NodeId::from(3),  NodeId::from(10));
-                graph.connect_nodeids(NodeId::from(10), NodeId::from(11));
-                graph.connect_nodeids(NodeId::from(11), NodeId::from(12));
-                graph.connect_nodeids(NodeId::from(12), NodeId::from(13));
-                graph.connect_nodeids(NodeId::from(13), NodeId::from(14));
-                graph.connect_nodeids(NodeId::from(14), NodeId::from(15));
-                graph.connect_nodeids(NodeId::from(15), NodeId::from(10));
-                graph.connect_nodeids(NodeId::from(2),  NodeId::from(16));
-                graph.connect_nodeids(NodeId::from(16), NodeId::from(17));
-                graph.connect_nodeids(NodeId::from(17), NodeId::from(18));
-                graph.connect_nodeids(NodeId::from(2),  NodeId::from(19));
-            }
+            Self::PaperZero => (8, PAPER_ZERO_EDGES),
+            Self::Paper => (9, PAPER_EDGES),
+            Self::Basic => (20, BASIC_EDGES),
         }
+    }
+
+    /// Fill a graph with the fixture, returning the first rejected edge's error.
+    /// Earlier successful insertions are retained if an insertion fails.
+    pub fn fill<G: ConnectNodeIds + InitWithSize>(
+        &self,
+        graph: &mut G,
+    ) -> Result<(), BetweennessCentralityError> {
+        debug!("filling graph from GraphMock::{self:?}");
+        let (num_nodes, edges) = self.nodes_and_edges();
+        graph.init_size(num_nodes);
+        for &(src, dst) in edges {
+            graph.connect_nodeids(NodeId::from(src), NodeId::from(dst))?;
+        }
+        Ok(())
     }
 }

@@ -12,13 +12,6 @@ where GH: GetLimitedNodeIdRange,
 
             self.scores = brandes_bc(self,None)?;
 
-            for id in NodeIdRange::new(0,self.scores.len()) {
-
-                let score = self.scores.score_for_node(id);
-
-                self.scores.set_score_for_node(id, score);
-            }
-
             self.bc_computed = true;
         }
 

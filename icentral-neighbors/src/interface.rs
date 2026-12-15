@@ -21,11 +21,6 @@ pub trait UnlinkEdge {
     fn unlink_edge(&mut self, e: &Edge);
 }
 
-pub trait ReinitWithLen {
-
-    fn reinit(&mut self, len: usize);
-}
-
 pub trait AddIsolatedNode {
 
     fn add_isolated_node(

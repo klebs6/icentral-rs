@@ -30,6 +30,12 @@ version = "0.1.1"
 path = "../icentral-timer"
 version = "0.1.0"
 
+[dev-dependencies]
+icentral-edge = { path = "../icentral-edge" }
+icentral-edges = { path = "../icentral-edges" }
+icentral-graph-hash = { path = "../icentral-graph-hash" }
+renew-traits = "0.1.0"
+
 [package]
 categories = [
     "algorithms",

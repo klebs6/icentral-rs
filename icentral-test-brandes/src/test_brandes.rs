@@ -1,121 +1,96 @@
 // ---------------- [ File: icentral-test-brandes/src/test_brandes.rs ]
 crate::ix!();
 
-#[test] fn test_brandes() 
--> Result<(),BetweennessCentralityError> 
-{
-    setup_test_logger![];
-
-    debug!("initiating test_brandes");
-
-    let mut graph = Graph::from(GraphMock::Paper);
-
-    debug!("graph: {:#?}", graph);
-
-    let brandes_time = exp_brandes_p(
-        &graph,
-        None,
-        None
-    )?;
-
-    info!("Brandes runtime:  {:?}", brandes_time);
-
-    Ok(())
-}
-
-/// TODO: implement max_time
-///
+/// Estimate a complete Brandes traversal from the sources that fit the limits.
+/// Time is checked between source traversals.
 pub fn exp_brandes_p<GH>(
-    graph:    &Graph<GH>,
-    num_iter: Option<usize>, 
-    max_time: Option<Duration>) 
--> Result<Duration,BetweennessCentralityError> 
-where Graph<GH>: MappedNodes + GetLimitedNodeIdRange
+    graph: &Graph<GH>,
+    num_iter: Option<usize>,
+    max_time: Option<Duration>,
+) -> Result<Duration, BetweennessCentralityError>
+where
+    Graph<GH>: MappedNodes + GetLimitedNodeIdRange,
 {
-    warn!("TODO: still need to implement max_time on this function!");
+    if num_iter == Some(0) || max_time == Some(Duration::ZERO) || graph.num_nodes() == 0 {
+        return Ok(Duration::ZERO);
+    }
 
-    graph.print_header();
-
-    let brandes_time = match num_iter {
-        Some(num_iter) => {
-            exp_brandes_p_bounded_iterations(graph,num_iter)?
+    let start = Instant::now();
+    let mut scores = BetweennessScores::new_from_graph_ref(graph, "Brandes benchmark");
+    let mut completed = 0;
+    for source in graph.limited_nodeid_range(num_iter) {
+        if max_time.is_some_and(|limit| start.elapsed() >= limit) {
+            break;
         }
-        None => {
-            exp_brandes_p_all_iterations(graph)?
-        }
-    };
+        brandes_iter_hash_out(graph, source, &mut scores)?;
+        completed += 1;
+    }
+    if completed == 0 {
+        return Ok(Duration::ZERO);
+    }
 
-    Ok(brandes_time)
+    let elapsed = start.elapsed();
+    let estimate = elapsed.mul_f64(graph.num_nodes() as f64 / completed as f64);
+    info!("Brandes source traversals={completed}, elapsed={elapsed:?}, estimate={estimate:?}");
+    Ok(estimate)
 }
 
-pub fn exp_brandes_p_all_iterations<GH>(graph: &Graph<GH>) 
--> Result<Duration,BetweennessCentralityError> 
-where Graph<GH>: MappedNodes + GetLimitedNodeIdRange + NumNodes
+pub fn exp_brandes_p_all_iterations<GH>(
+    graph: &Graph<GH>,
+) -> Result<Duration, BetweennessCentralityError>
+where
+    Graph<GH>: MappedNodes + GetLimitedNodeIdRange + NumNodes,
 {
-    debug!("exp_brandes_p will do all iterations");
-
-    let mut tm: Timer = Timer::default();
-
-    tm.start();
-
-    let scores: BetweennessScores = brandes_bc_hash_out(
-        graph,
-        None,
-    )?;
-
-    tm.stop();
-
-    let interval     = tm.interval();
-    let graph_len    = graph.num_nodes();
-    let brandes_time = interval;
-
-    let brandes_avg_iter_time = interval / graph_len as u32;
-
-    info!(
-        "interval={:?}, graph_len={}, brandes_avg_iter_time={:?}, brandes_time={:?} -- DID ALL ITERATIONS", 
-        interval,
-        graph_len,
-        brandes_avg_iter_time,
-        brandes_time
-    );
-
-    Ok(brandes_time)
+    exp_brandes_p(graph, None, None)
 }
 
 pub fn exp_brandes_p_bounded_iterations<GH>(
-    graph:    &Graph<GH>, 
-    num_iter: usize) 
--> Result<Duration,BetweennessCentralityError> 
-where Graph<GH>: MappedNodes + GetLimitedNodeIdRange + NumNodes
+    graph: &Graph<GH>,
+    num_iter: usize,
+) -> Result<Duration, BetweennessCentralityError>
+where
+    Graph<GH>: MappedNodes + GetLimitedNodeIdRange + NumNodes,
 {
-    debug!("exp_brandes_p will do {} iterations", num_iter);
+    exp_brandes_p(graph, Some(num_iter), None)
+}
 
-    let mut tm: Timer = Timer::default();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use icentral_edge::Edge;
+    use icentral_edges::InsertEdge;
+    use icentral_graph_hash::GraphHash;
+    use renew_traits::CreateNamedEmpty;
 
-    tm.start();
+    fn cycle() -> Graph<GraphHash> {
+        let mut graph = Graph::empty("four-cycle");
+        for (u, v) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+            graph.insert_edge(&Edge::new_with_ids(u, v)).unwrap();
+        }
+        graph
+    }
 
-    let scores: BetweennessScores = brandes_bc_hash_out(
-        graph,
-        Some(num_iter)
-    )?;
+    #[test]
+    fn mapped_brandes_scores_split_tied_shortest_paths() {
+        let scores = brandes_bc_hash_out(&cycle(), None).unwrap();
+        let actual = [0, 1, 2, 3].map(|i| scores.score_for_node(NodeId::from(i)));
+        assert_eq!(actual, [0.5; 4]);
+    }
 
-    tm.stop();
-
-    let interval = tm.interval();
-
-    let brandes_time = {
-        interval * graph.num_nodes() as u32 / num_iter as u32
-    };
-
-    let brandes_avg_iter_time = interval / num_iter as u32;
-
-    info!(
-        "brandes_avg_iter_time={:?}, interval={:?}, brandes_time={:?}, num_iter={}", 
-        brandes_avg_iter_time,
-        interval,
-        brandes_time,
-        num_iter
-    );
-
-    Ok(brandes_time)
+    #[test]
+    fn benchmark_respects_zero_source_and_time_budgets() {
+        let graph = cycle();
+        assert_eq!(
+            exp_brandes_p(&graph, Some(0), None).unwrap(),
+            Duration::ZERO
+        );
+        assert_eq!(
+            exp_brandes_p(&graph, None, Some(Duration::ZERO)).unwrap(),
+            Duration::ZERO
+        );
+        assert_eq!(
+            exp_brandes_p_all_iterations(&Graph::<GraphHash>::empty("empty")).unwrap(),
+            Duration::ZERO
+        );
+    }
 }

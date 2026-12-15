@@ -1,6 +1,19 @@
 [dependencies]
 named-item = "0.1.0"
 renew-traits = "0.1.0"
+tracing = "0.1.40"
+
+[dev-dependencies.icentral-edge]
+path = "../icentral-edge"
+
+[dev-dependencies.icentral-edges]
+path = "../icentral-edges"
+
+[dev-dependencies.icentral-graph]
+path = "../icentral-graph"
+
+[dev-dependencies.icentral-graph-hash]
+path = "../icentral-graph-hash"
 
 [dependencies.icentral-3p]
 path = "../icentral-3p"

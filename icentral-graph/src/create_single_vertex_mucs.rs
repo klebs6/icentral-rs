@@ -5,6 +5,7 @@ impl<GH> CreateSingleVertexMucs for Graph<GH>
 
 where GH
 : GetConnectedComponentSizes
++ CreateNamedEmpty
 + ExtendWith<GH>
 + GetEdges
 + GetNeighborsForNode
@@ -47,7 +48,7 @@ where GH
 
         // print_mucs();
         // create single vertex muc's
-        for idx in NodeIdRange::new(0,self.nodes_to_mucs.len()) {
+        for idx in self.nodeid_range() {
 
             self.maybe_create_single_vertex_muc(idx);
         }

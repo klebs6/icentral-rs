@@ -32,7 +32,7 @@ crate::ix!();
 
                 pub fn neighbors(&self, node: NodeId) -> Neighbors;
 
-                #[call(extend_with)]
+                #[call(merge_neighbors_from)]
                 pub fn extend_mapped_nodes(&mut self, other: &NeighborsMap);
 
                 #[call(unlink_all)]

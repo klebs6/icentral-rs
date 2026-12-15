@@ -48,24 +48,16 @@ impl CreateNamedEmpty for LabelMap {
 impl LabelMap {
 
     pub fn new_with_len(len: usize, name: &str) -> Self {
+        Self::from_nodes(NodeIdRange::new(0, len).into_iter().collect(), name)
+    }
 
-        debug!("creating new LabelMap named {} from graph of len: {}", name, len);
-
-        let in_out = vec![NodeId::bad(); len];
-        let out_in = HashMap::new();
-
-        let mut label_map = Self {
-            name: name.to_owned(),
-            in_out,
-            out_in
-        };
-
-        // subgraph.nodeid_range()
-        for node in NodeIdRange::new(0,len) {
-            label_map.insert_outin(node,node);
-        }
-
-        label_map
+    pub fn from_nodes(mut nodes: Vec<NodeId>, name: &str) -> Self {
+        nodes.sort_unstable();
+        nodes.dedup();
+        let out_in = nodes.iter().copied().enumerate()
+            .map(|(local, original)| (original, NodeId::from(local)))
+            .collect();
+        Self { name: name.to_owned(), in_out: nodes, out_in }
     }
 
     pub fn len(&self) -> usize {
@@ -85,8 +77,8 @@ impl LabelMap {
 
     pub fn mapped_edge(&self, theirs: &Edge) -> Edge {
 
-        let mut src: NodeId = self.out_in[&theirs.src];
-        let mut dst: NodeId = self.out_in[&theirs.dst];
+        let src: NodeId = self.out_in[&theirs.src];
+        let dst: NodeId = self.out_in[&theirs.dst];
 
         let mine = Edge::new(src, dst);
 
@@ -124,30 +116,25 @@ impl LabelMap {
 
     ) -> Self {
 
-        debug!("creating new LabelMap named {} from GraphHash of len: {}", name, gh.num_nodes());
+        Self::from_nodes(gh.mapped_nodes(), name)
+    }
+}
 
-        let mut label_map = LabelMap {
-            name: name.to_owned(),
-            in_out: vec![],
-            out_in: HashMap::new(),
-        };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        let graph_len = gh.num_nodes();
-
-        label_map.in_out.resize(graph_len,NodeId::zero());
-
-        for (idx,id) in gh.mapped_nodes().iter().enumerate() {
-
-            label_map.in_out[idx] = *id;
-
-            label_map.out_in.insert(
-                *id,
-                nodeid![idx]
-            );
+    #[test]
+    fn dense_labels_are_stable_and_project_edges_back() {
+        let [a, b, c] = [5, 17, 120].map(NodeId::from);
+        let labels = LabelMap::from_nodes(vec![c, b, a, c], "sparse labels");
+        assert_eq!(labels.len(), 3);
+        for (local, original) in [a, b, c].into_iter().enumerate() {
+            assert_eq!(labels.outin(original), NodeId::from(local));
+            assert_eq!(labels.inout(NodeId::from(local)), original);
         }
-
-        info!("LabelMap created\n{:#?}", label_map);
-
-        label_map 
+        let edge = Edge::new(c, b);
+        assert_eq!(labels.mapped_edge(&edge), Edge::new_with_ids(2, 1));
+        assert_eq!(labels.projected_edge(&labels.mapped_edge(&edge)), edge);
     }
 }

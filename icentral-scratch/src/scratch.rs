@@ -33,6 +33,7 @@ where GH: GetPrintNodes + SetPrintNodes + Debug {
         self.bcc_subgraph.set_print_nodes(false);
 
         let res = f.debug_struct("BiconnectedComponentsScratch")
+            .field("name", &self.name)
             .field("bcc_subgraph",&self.bcc_subgraph)
             .field("articulation_point_map", &self.articulation_point_map)
             .finish();
@@ -107,11 +108,10 @@ where GH
         &mut self.bcc_subgraph
     }
     
-    // This compute_bc DOES NOT return correct bc
-    // values for articulation points
-    //
+    /// Compute scores for vertices in the prepared block.
+    /// A supplied iteration limit returns the unnormalized source subtotal.
     pub fn compute_bc(&mut self, 
-        mut scores: &mut BetweennessScores,
+        scores: &mut BetweennessScores,
         max_iter:   Option<usize>) 
     -> Result<(),BetweennessCentralityError> 
     {
@@ -135,7 +135,7 @@ where GH
 
                 for node in self.bcc_fast_subgraph.limited_nodeid_range(Some(max_iter)) {
 
-                    self.bc_iter(node, scores);
+                    self.bc_iter(node, scores)?;
                 }
             }
 
@@ -143,29 +143,28 @@ where GH
 
                 for node in self.bcc_fast_subgraph.nodeid_range() {
 
-                    self.bc_iter(node, scores);
+                    self.bc_iter(node, scores)?;
                 }
 
-                for (k,size_vec) in self.articulation_point_map.iter() {
+                for (local, size_vec) in self.articulation_point_map.iter() {
 
                     if size_vec.len() > 1 {
 
-                        let mut sub: usize = 0;
-
-                        for i in 0..size_vec.len() {
-                            sub += size_vec[i] * size_vec[i];
+                        let vertex = self.bcc_fast_subgraph.label_map_inout(local);
+                        let mut seen = 0.0;
+                        let mut cross_branch_pairs = 0.0;
+                        for &size in size_vec {
+                            let size = size as f64;
+                            cross_branch_pairs += seen * size;
+                            seen += size;
                         }
-
-                        let vg_i: f64 = size_vec.iter().sum::<usize>() as f64;
-
-                        scores.set_score_for_node(
-                            *k, 
-                            scores.score_for_node(*k) + vg_i * vg_i - sub as f64
-                        );
+                        scores.increase_score_for_node(vertex, 2.0 * cross_branch_pairs);
                     }
                 }
 
-                scores.halve();
+                for vertex in self.bcc_subgraph_mapped_nodes() {
+                    scores.set_score_for_node(vertex, scores.score_for_node(vertex) / 2.0);
+                }
             }
         }
 
@@ -174,10 +173,11 @@ where GH
     
     pub fn bc_iter(&mut self, 
         s:          NodeId,
-        mut scores: &mut BetweennessScores) 
+        scores: &mut BetweennessScores)
     -> Result<(),BetweennessCentralityError> 
     {
-        let mut stack: Stack<NodeId> = default!();
+        // Each reached vertex enters the reverse pass once. This stack is local to one source.
+        let mut stack = Vec::with_capacity(self.bcc_fast_subgraph.num_nodes());
 
         self.bcc_fast_subgraph.reinit_maps();
 
@@ -208,11 +208,12 @@ where GH
                         v_i
                     );
 
-                    self.bcc_fast_subgraph.parents_for_node(v_n).push(v_i);
+                    self.bcc_fast_subgraph.add_parent(v_n, v_i);
                 }
             }
         }
 
+        let outside_source = self.subgraph_micentraltude_through_articulation_point(s);
         while let Some(v_n) = stack.pop() {
 
             if self.has_both_articulation_points(s, v_n) 
@@ -230,9 +231,7 @@ where GH
                 );
             }
 
-            for i in 0..self.bcc_fast_subgraph.parents_for_node(v_n).len() {
-
-                let v_p: NodeId = self.bcc_fast_subgraph.parents_for_node(v_n)[i];
+            for v_p in self.bcc_fast_subgraph.parents_for_node(v_n) {
 
                 let sp_sn = self.bcc_fast_subgraph.path_count_ratio(v_p, v_n);
 
@@ -244,7 +243,7 @@ where GH
                     }
                 );
 
-                if self.has_articulation_point(s) {
+                if outside_source != 0.0 {
 
                     self.bcc_fast_subgraph.set_sigma_value_for_node(
                         v_p, 
@@ -274,15 +273,12 @@ where GH
                 );
             }
 
-            if self.has_articulation_point(s) {
-
-                let vg_s: f64 = self.subgraph_micentraltude_through_articulation_point(s);
-
+            if outside_source != 0.0 {
                 let new_v_n: NodeId = self.bcc_fast_subgraph.label_map_inout(v_n);
 
                 scores.set_score_for_node(
                     new_v_n, 
-                    scores.score_for_node(new_v_n) + self.bcc_fast_subgraph.pair_dependency_for_node(v_n) * (vg_s as f64) * 2.0
+                    scores.score_for_node(new_v_n) + self.bcc_fast_subgraph.pair_dependency_for_node(v_n) * outside_source * 2.0
                 );
             }
         }

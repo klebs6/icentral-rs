@@ -10,7 +10,6 @@ pub(crate) use icentral_edges::*;
 pub(crate) use icentral_errors::*;
 pub(crate) use icentral_gen_rand_edges::*;
 pub(crate) use icentral_graph::*;
-pub(crate) use icentral_graph_interface::*;
 pub(crate) use icentral_nodeid::*;
 pub(crate) use icentral_operation::*;
 pub(crate) use icentral_scores::*;

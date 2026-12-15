@@ -7,6 +7,12 @@ pub struct AllPairsShortestPathCounts {
     data: MaybeIndexedMap<PathCounts>,
 }
 
+impl Named for AllPairsShortestPathCounts {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
+    }
+}
+
 impl Default for AllPairsShortestPathCounts {
 
     fn default() -> Self {
@@ -48,19 +54,13 @@ impl AllPairsShortestPathCounts {
 
         debug!("creating new AllPairsShortestPathCounts named {} of len: {}", name, len);
 
-        let mut data = MaybeIndexedMap::empty_indexed();
-
-        data.reserve(len);
-
-        for idx in 0..len {
-
-            let my_path_counts_name = name![name, format!("path_counts_at_idx{}", idx)];
-            let my_path_counts      = PathCounts::new(len,my_path_counts_name);
-
-            let id = nodeid![idx];
-
-            data.set(id, my_path_counts);
-        }
+        let rows = (0..len)
+            .map(|index| {
+                let row_name = name![name, format!("path_counts_at_idx{}", index)];
+                PathCounts::new(len, row_name)
+            })
+            .collect();
+        let data = MaybeIndexedMap::Indexed(rows);
 
         Self {
             name: name.to_owned(),

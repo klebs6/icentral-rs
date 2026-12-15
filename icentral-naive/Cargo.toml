@@ -49,3 +49,7 @@ keywords = [
 license = "MIT OR Apache-2.0"
 name = "icentral-naive"
 version = "0.1.1"
+
+[dev-dependencies]
+renew-traits = "0.1.0"
+icentral-graph-interface = { path = "../icentral-graph-interface", version = "0.1.1" }

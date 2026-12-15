@@ -3,8 +3,7 @@ crate::ix!();
 
 impl<GH> ClearMucs for Graph<GH> 
 where GH
-: IsValid 
-+ ExtendWith<GH>
+: ExtendWith<GH>
 + GetConnectedComponentSizes
 + GetEdges
 + GetNeighborsForNode

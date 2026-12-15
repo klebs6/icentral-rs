@@ -6,6 +6,10 @@ version = "0.1.0"
 path = "../icentral-component"
 version = "0.1.1"
 
+[dependencies.icentral-brandes]
+path = "../icentral-brandes"
+version = "0.1.1"
+
 [dependencies.icentral-edges]
 path = "../icentral-edges"
 version = "0.1.1"

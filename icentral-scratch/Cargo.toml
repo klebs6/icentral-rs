@@ -54,6 +54,9 @@ version = "0.1.0"
 path = "../icentral-subgraph"
 version = "0.1.1"
 
+[dev-dependencies]
+icentral-graph-hash = { path = "../icentral-graph-hash", version = "0.1.1" }
+
 [package]
 categories = [
     "algorithms",

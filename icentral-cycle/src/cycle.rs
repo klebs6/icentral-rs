@@ -38,6 +38,17 @@ pub struct Cycle {
     edges: Vec<Edge>,
 }
 
+impl Cycle {
+    /// Stores the edges in the order supplied by a cycle enumeration.
+    pub fn from_edges(edges: Vec<Edge>) -> Self {
+        Self { edges }
+    }
+
+    pub fn edges(&self) -> &[Edge] {
+        &self.edges
+    }
+}
+
 impl NumEdges for Cycle {
 
     fn num_edges(&self) -> usize {
@@ -76,6 +87,10 @@ impl CreateEmpty for MinimumCycleBasis {
 
 impl MinimumCycleBasis {
 
+    pub fn from_cycles(cycle_vec: Vec<Cycle>) -> Self {
+        Self { cycle_vec }
+    }
+
     pub fn cycles(&self) -> &Vec<Cycle> {
         &self.cycle_vec
     }
@@ -86,5 +101,25 @@ impl MinimumCycleBasis {
 
     pub fn cycle(&self, idx: NodeId) -> &Cycle {
         &self.cycle_vec[idx.val()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn basis_preserves_reported_cycles_and_edge_order() {
+        let triangle = vec![
+            Edge::new_with_ids(2, 5),
+            Edge::new_with_ids(5, 9),
+            Edge::new_with_ids(9, 2),
+        ];
+        let basis = MinimumCycleBasis::from_cycles(vec![Cycle::from_edges(triangle.clone())]);
+        assert_eq!(basis.num_cycles(), 1);
+        assert_eq!(basis.cycle(NodeId::from(0)).edges(), triangle);
+        assert_eq!(basis.cycles()[0].num_edges(), 3);
+        assert_eq!(basis.cycles()[0][1], triangle[1]);
+        assert_eq!(MinimumCycleBasis::empty().num_cycles(), 0);
     }
 }

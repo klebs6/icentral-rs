@@ -2,40 +2,45 @@
 crate::ix!();
 
 pub fn exp_inc_qube_p_step<GH>(
-    tot_speedup:   &mut f64,
-    tot_time:      &mut Duration,
-    speedup_vec:   &mut Vec<f64>,
-    rand_edge:     Edge,
-    graph:         &mut Graph<GH>,
-    num_iter:      Option<usize>,
-    rand_edge_vec: &Vec<Edge>,
-    brandes_time:  Duration,
-    edge_stat_vec: &mut Vec<EdgeStat>) 
--> Result<(),BetweennessCentralityError> 
-where Graph<GH>: InsertEdgeUpdateMuc + NodeIdToMucId + GetMuc<GH>,
-      MinimumUnionCycle<GH>: NumEdges + NumNodes,
-      GH
-      : GetConnectedComponentSizes 
-      + ExtendWith<GH> 
-      + GetEdges 
-      + GetNeighborsForNode 
-      + GetNodeIdRange 
-      + HasMapForNode 
-      + InsertEdge 
-      + InsertNode 
-      + MappedNodes 
-      + NumEdges 
-      + NumNodes
+    tot_speedup: &mut f64,
+    tot_time: &mut Duration,
+    speedup_vec: &mut Vec<f64>,
+    rand_edge: Edge,
+    graph: &mut Graph<GH>,
+    num_iter: Option<usize>,
+    _rand_edge_vec: &Vec<Edge>,
+    brandes_time: Duration,
+    edge_stat_vec: &mut Vec<EdgeStat>,
+) -> Result<(), BetweennessCentralityError>
+where
+    Graph<GH>: FindMucs + NodeIdToMucId + GetMuc<GH>,
+    MinimumUnionCycle<GH>: NumEdges + NumNodes,
+    GH: GetConnectedComponentSizes
+        + ExtendWith<GH>
+        + GetEdges
+        + GetNeighborsForNode
+        + GetNodeIdRange
+        + HasMapForNode
+        + InsertEdge
+        + InsertNode
+        + MappedNodes
+        + NumEdges
+        + NumNodes,
 {
-    let mut tm: Timer = Timer::default();
+    if num_iter == Some(0) {
+        return Err(BetweennessCentralityError::DataMismatch {
+            msg: "the source iteration budget must be positive".into(),
+        });
+    }
+    let mut tm = Timer::default();
+    let mut edge_stat = EdgeStat::default();
 
-    let mut edge_stat: EdgeStat = EdgeStat::default();
-
-    // debug!("Adding edge ({}, {})", rand_edge.src, rand_edge.dst);
+    if HasEdge::has_edge(graph, &rand_edge) {
+        return Err(BetweennessCentralityError::DuplicateEdgeInsertion { edge: rand_edge });
+    }
     tm.start();
 
-    graph.insert_edge_update_muc(&rand_edge);
-
+    graph.try_insert_edge_update_muc(&rand_edge)?;
     tm.stop();
 
     edge_stat.edge_ins_time = tm.interval();
@@ -49,28 +54,27 @@ where Graph<GH>: InsertEdgeUpdateMuc + NodeIdToMucId + GetMuc<GH>,
 
     tm.start();
 
-    graph.muc_mut(muc_id).compute_bc_inc(
-        &mut scores, 
-        rand_edge.src, 
-        rand_edge.dst, 
-        num_iter
-    );
+    graph
+        .muc_mut(muc_id)
+        .compute_bc_inc(&mut scores, rand_edge.src, rand_edge.dst, num_iter)?;
 
     tm.stop();
 
     edge_stat.muc_bc_update_time = match num_iter {
-        Some(num_iter) => {
-            (tm.interval() / num_iter as u32) * edge_stat.muc_num_nodes as u32
-        }
-        None => {
-            tm.interval()
-        }
+        Some(limit) if edge_stat.muc_num_nodes > limit => tm
+            .interval()
+            .mul_f64(edge_stat.muc_num_nodes as f64 / limit as f64),
+        Some(_) => tm.interval(),
+        None => tm.interval(),
     };
 
-    // TMP CODE XXX FIX THIS SHIT
     edge_stat.muc_bc_update_time += edge_stat.edge_ins_time;
 
-    let speedup: f64 = brandes_time.div_duration_f64(edge_stat.muc_bc_update_time);
+    let speedup = if edge_stat.muc_bc_update_time.is_zero() {
+        0.0
+    } else {
+        brandes_time.div_duration_f64(edge_stat.muc_bc_update_time)
+    };
 
     *tot_speedup += speedup;
 
@@ -78,25 +82,9 @@ where Graph<GH>: InsertEdgeUpdateMuc + NodeIdToMucId + GetMuc<GH>,
 
     *tot_time += edge_stat.muc_bc_update_time;
 
-    //         debug!("MinimumUnionCycle # nodes:   {} ({} G_n)",
-    //                 edge_stat.muc_num_nodes,
-    //                 edge_stat.muc_num_nodes/(double)graph.len());
-    //         debug!("MinimumUnionCycle # edges:   {} ({} G_M)",
-    //                 edge_stat.muc_num_edges,
-    //                 edge_stat.muc_num_edges/(double)graph.num_edges());
-    //         debug!("");
-    //         debug!("Time to update BC:  {}", edge_stat.muc_bc_update_time);
-    //         debug!("Speedup:   {}", speedup);
-    //         debug!("");
-    //         debug!("QUBE avg iter time:  {}",
-    //                 edge_stat.muc_bc_update_time/edge_stat.muc_num_nodes);
-    //         debug!("Time to update MinimumUnionCycles:  {}", edge_stat.edge_ins_time);
     debug!(
         "e({:6},{:6})  tm[{:.2?}]  sup[{:.2}]",
-        rand_edge.src,
-        rand_edge.dst,
-        edge_stat.muc_bc_update_time,
-        speedup
+        rand_edge.src, rand_edge.dst, edge_stat.muc_bc_update_time, speedup
     );
 
     edge_stat_vec.push(edge_stat);
@@ -105,52 +93,44 @@ where Graph<GH>: InsertEdgeUpdateMuc + NodeIdToMucId + GetMuc<GH>,
 }
 
 pub fn exp_inc_qube_p<GH>(
-    graph:         &mut Graph<GH>,
-    num_iter:      Option<usize>,
+    graph: &mut Graph<GH>,
+    num_iter: Option<usize>,
     rand_edge_vec: &Vec<Edge>,
-    brandes_time:  Duration) 
--> Result<(),BetweennessCentralityError> 
-where Graph<GH>
-      : PrintHeader 
-      + FindMucs 
-      + GetNumMucs 
-      + MappedNodes 
-      + GetLimitedNodeIdRange,
-      GH
-      : GetConnectedComponentSizes 
-      + ClearMucs
-      + CreateNamedEmpty
-      + ExtendWith<GH,Error=BetweennessCentralityError> 
-      + GetEdges 
-      + GetNeighborsForNode 
-      + GetNodeIdRange 
-      + HasMapForNode 
-      + InsertEdge
-      + InsertNode
-      + IsValid
-      + MappedNodes
-      + NumEdges
-      + NumNodes
+    brandes_time: Duration,
+) -> Result<(), BetweennessCentralityError>
+where
+    Graph<GH>: PrintHeader
+        + FindMucs
+        + GetNumMucs
+        + MappedNodes
+        + GetLimitedNodeIdRange,
+    GH: GetConnectedComponentSizes
+        + CreateNamedEmpty
+        + ExtendWith<GH, Error = BetweennessCentralityError>
+        + GetEdges
+        + GetNeighborsForNode
+        + GetNodeIdRange
+        + HasMapForNode
+        + InsertEdge
+        + InsertNode
+        + MappedNodes
+        + NumEdges
+        + NumNodes,
 {
+    if rand_edge_vec.is_empty() {
+        return Ok(());
+    }
     graph.print_header();
 
-    debug!(
-        "Brandes_tm[{:.2?}]",
-        brandes_time
-    );
+    debug!("Brandes_tm[{:.2?}]", brandes_time);
 
     let mut tm: Timer = Timer::default();
-
-    let scores: BetweennessScores = brandes_bc_hash_out(
-        graph,
-        Some(1)
-    )?;
 
     debug!("# MinimumUnionCycles:   ");
 
     tm.start();
 
-    graph.find_mucs();
+    graph.find_mucs_fast()?;
 
     tm.stop();
 
@@ -168,20 +148,19 @@ where Graph<GH>
     let mut speedup_vec: Vec<f64> = vec![];
 
     for i in 0..rand_edge_vec.len() {
-
         let rand_edge: Edge = rand_edge_vec[i];
 
         exp_inc_qube_p_step(
             &mut tot_speedup,
             &mut tot_time,
             &mut speedup_vec,
-            rand_edge, 
-            graph, 
-            num_iter, 
-            rand_edge_vec, 
+            rand_edge,
+            graph,
+            num_iter,
+            rand_edge_vec,
             brandes_time,
-            &mut edge_stat_vec
-        );
+            &mut edge_stat_vec,
+        )?;
     }
 
     let avg_speedup: f64 = tot_speedup / rand_edge_vec.len() as f64;
@@ -191,5 +170,64 @@ where Graph<GH>
 
     debug!("Avg.tm[{:.2?}]  Avg.sup[{:.2}]", avg_time, avg_speedup);
 
+    Ok(())
+}
+
+#[test]
+fn chord_update_matches_exact_recomputation_and_rejects_a_missing_edge(
+) -> Result<(), BetweennessCentralityError> {
+    use icentral_graph_hash::GraphHash;
+
+    let ids = [10, 20, 30, 40];
+    let mut subgraph = GraphHash::empty("sparse four-cycle");
+    for (u, v) in [(10, 20), (20, 30), (30, 40), (40, 10)] {
+        subgraph.insert_edge(&Edge::new_with_ids(u, v))?;
+    }
+    let mut muc = MinimumUnionCycle::default();
+    muc.set_muc_subgraph(subgraph);
+    let mut scores = BetweennessScores::empty_mapped("before insertion");
+    muc.compute_bc(&mut scores, None)?;
+    assert_eq!(
+        ids.map(|u| scores.score_for_node(NodeId::from(u))),
+        [0.5; 4]
+    );
+    let chord = Edge::new_with_ids(10, 30);
+    assert!(muc
+        .compute_bc_inc(&mut scores, chord.src, chord.dst, None)
+        .is_err());
+    assert_eq!(
+        ids.map(|u| scores.score_for_node(NodeId::from(u))),
+        [0.5; 4]
+    );
+
+    muc.insert_edge(&chord)?;
+    muc.compute_bc_inc(&mut scores, chord.src, chord.dst, None)?;
+    let expected = [0.5, 0.0, 0.5, 0.0];
+    assert_eq!(
+        ids.map(|u| scores.score_for_node(NodeId::from(u))),
+        expected
+    );
+
+    let mut exact = BetweennessScores::empty_mapped("complete recomputation");
+    muc.compute_bc(&mut exact, None)?;
+    assert_eq!(ids.map(|u| exact.score_for_node(NodeId::from(u))), expected);
+    Ok(())
+}
+
+#[test]
+fn incremental_benchmark_merges_three_single_vertex_mucs() -> Result<(), BetweennessCentralityError>
+{
+    use icentral_graph_hash::GraphHash;
+
+    let mut graph = Graph::<GraphHash>::empty("three-vertex path");
+    graph.insert_edge(&Edge::new_with_ids(0, 1))?;
+    graph.insert_edge(&Edge::new_with_ids(1, 2))?;
+    let edge = Edge::new_with_ids(0, 2);
+
+    exp_inc_qube_p(&mut graph, None, &vec![edge], Duration::from_millis(1))?;
+
+    assert!(HasEdge::has_edge(&graph, &edge));
+    assert_eq!(graph.num_edges(), 3);
+    assert_eq!(graph.muc(graph.nodeid_to_mucid(edge.src)).num_nodes(), 3);
     Ok(())
 }

@@ -9,26 +9,14 @@ pub fn brandes_bc_hash<GH: SpawnScores + MappedNodes + BrandesIterUpdatePairDepe
 
     let mut scores = graph.spawn_scores();
 
-    let mut cnt: usize = 0;
-
     let ids: Vec<NodeId> = graph.mapped_nodes();
 
-    for id in ids {
-
-        cnt += 1;
-
+    for id in ids.into_iter().take(max_iter.unwrap_or(usize::MAX)) {
         brandes_iter_with_graphhash(
             graph, 
             id, 
             &mut scores
-        );
-
-        if let Some(max_iter) = max_iter {
-
-            if cnt == max_iter {
-                break;
-            }
-        }
+        )?;
     }
 
     if max_iter.is_none() {

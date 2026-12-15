@@ -1,333 +1,237 @@
 // ---------------- [ File: icentral-alg/src/icentral_alg.rs ]
 crate::ix!();
 
-#[test] fn test_icentral() {
-
-    setup_test_logger![];
-
-    todo!();
-}
-
-pub fn create_scores_for_threads(num_threads: usize) 
--> Vec<Arc<Mutex<BetweennessScores>>> 
-{
-    let mut delta_bc_of_vertices_vec = vec![];
-
-    for t in 0..num_threads {
-
-        let my_scores_name = format!["scores_on_thread_{}", t];
-
-        let my_scores = BetweennessScores::empty_mapped(&my_scores_name);
-
-        delta_bc_of_vertices_vec.push(arcmut![my_scores]);
-    }
-
-    delta_bc_of_vertices_vec
+pub fn create_scores_for_threads(num_threads: usize) -> Vec<Arc<Mutex<BetweennessScores>>> {
+    (0..num_threads)
+        .map(|index| {
+            let name = format!("scores_on_thread_{index}");
+            arcmut![BetweennessScores::empty_mapped(&name)]
+        })
+        .collect()
 }
 
 pub fn icentral_serial_iter(
-    node:                 NodeId,
-    workspace:            &mut ICentralWorkspace,
-    src_distances:        &DistanceMap,
-    dst_distances:        &DistanceMap,
+    node: NodeId,
+    workspace: &mut ICentralWorkspace,
+    src_distances: &DistanceMap,
+    dst_distances: &DistanceMap,
     delta_bc_of_vertices: &mut BetweennessScores,
-    component:            &mut Component,
-    mut edge:             Edge,
-    op:                   Operation)
-{
-    let d_src = src_distances.distance(node);
-    let d_dst = dst_distances.distance(node);
-
-    debug!("icentral_serial_iter, source node={}, distance_to_src={}, distance_to_dst={}", node, d_src, d_dst);
-
-    if d_src != d_dst {
-
-        debug!("d_src={}, not equal to d_dst={}", d_src, d_dst);
-
-        // dd=d_v1-d_v2
-        let dd: f64 = d_src - d_dst;
-
+    component: &Component,
+    edge: Edge,
+    op: Operation,
+) -> Result<(), BetweennessCentralityError> {
+    validate_node(component, node)?;
+    validate_edit(component, edge, op)?;
+    let src_distance = src_distances
+        .try_distance(node)
+        .ok_or_else(|| BetweennessCentralityError::no_key(node.val()))?;
+    let dst_distance = dst_distances
+        .try_distance(node)
+        .ok_or_else(|| BetweennessCentralityError::no_key(node.val()))?;
+    if src_distance != dst_distance {
         icentral_iter(
-            delta_bc_of_vertices, 
-            component, 
-            node, 
-            edge, 
-            workspace, 
-            Some(dd), 
-            Some(false), 
-            Some(op.clone())
-        );
+            delta_bc_of_vertices,
+            component,
+            node,
+            edge,
+            workspace,
+            None,
+            None,
+            Some(op),
+        )?;
     }
+    Ok(())
 }
 
 pub fn icentral_serial(
     delta_bc_of_vertices: &mut BetweennessScores,
-    component:            &mut Component,
-    mut edge:             Edge,
-    op:                   Operation)
--> Result<(), BetweennessCentralityError> 
-{
-    let len = component.num_nodes();
-
-    debug!("reinitializing delta_bc_of_vertices to len={}", len);
-
-    delta_bc_of_vertices.reinit(len);
-
-    let src_distances = component.find_single_source_shortest_paths(edge.src)?;
-    let dst_distances = component.find_single_source_shortest_paths(edge.dst)?;
-
-    debug!("creating workspace for iCentral, of len={}", len);
-
-    let mut workspace = ICentralWorkspace::new_init_all(
-        len, 
-        "icentral_serial::workspace"
-    );
-
-    for node in NodeIdRange::new(0,len) {
-
-        icentral_serial_iter(
-            node,
-            &mut workspace,
-            &src_distances,
-            &dst_distances,
-            delta_bc_of_vertices, 
-            component, 
-            edge, 
-            op
-        )
-    }
-
+    component: &Component,
+    edge: Edge,
+    op: Operation,
+) -> Result<(), BetweennessCentralityError> {
+    let sources = affected_sources(
+        component,
+        edge,
+        op,
+        NodeIdRange::new(0, component.num_nodes()),
+    )?;
+    let result = score_sources(component, edge, op, &sources)?;
+    write_delta(delta_bc_of_vertices, &result);
     Ok(())
 }
 
-/**
-  | Computes increments to BC in in @component.subgraph
-  | after edge @edge is inserted
-  | 
-  | TODO: should handle any kind of component
-  | (graph/BiconnectedComponents/MinimumUnionCycle)
-  |
-  |     vector<double>& delta_bc_of_vertices,     //values will be updated in place
-  */
+/// Computes score increments for one edge update in component-local ID space.
+///
+/// Each worker keeps its own workspace and score vector. The graph is shared
+/// read-only and worker totals are added in source-range order.
 pub fn icentral(
-    num_threads:          usize,
+    num_threads: usize,
     delta_bc_of_vertices: &mut BetweennessScores,
-    component:            Arc<Mutex<Component>>,
-    mut edge:             Edge,
-    op:                   Option<Operation>)
--> Result<(), BetweennessCentralityError> 
-{
-    debug!("running icentral with {} threads", num_threads);
-
-    let op: Operation = op.unwrap_or(Operation::Insertion);
-
-    match num_threads {
-
-        1 => {
-
-            if let mut component = component.lock()? {
-
-                debug!("locked component");
-
-                debug!("will perform icentral_serial");
-
-                icentral_serial(
-                    delta_bc_of_vertices,
-                    &mut component,
-                    edge,
-                    op
-                )?;
-
-                debug!("unlocking component");
-            }
-        }
-        _ => {
-
-            debug!("will perform icentral_parallel");
-            todo!("implement me");
-
-            /*
-            icentral_parallel(
-                num_threads,
-                delta_bc_of_vertices,
-                component,
-                edge,
-                op
-            )?;
-            */
-        }
+    component: Arc<Mutex<Component>>,
+    edge: Edge,
+    op: Option<Operation>,
+) -> Result<(), BetweennessCentralityError> {
+    if num_threads == 0 {
+        return Err(BetweennessCentralityError::DataMismatch {
+            msg: "iCentral requires at least one worker".into(),
+        });
     }
 
+    let component = component.lock()?;
+    let op = op.unwrap_or_default();
+    let sources = affected_sources(
+        &component,
+        edge,
+        op,
+        NodeIdRange::new(0, component.num_nodes()),
+    )?;
+    let workers = num_threads.min(sources.len());
+    let result = if workers <= 1 {
+        score_sources(&component, edge, op, &sources)?
+    } else {
+        parallel_delta(&component, edge, op, &sources, workers)?
+    };
+    write_delta(delta_bc_of_vertices, &result);
     Ok(())
 }
 
-fn icentral_parallel(
-    num_threads:          usize,
-    delta_bc_of_vertices: &mut BetweennessScores,
-    component:            Arc<Mutex<Component>>,
-    mut edge:             Edge,
-    op:                   Operation) 
--> Result<(),BetweennessCentralityError>
-{
-    #[cfg(target_feature = "mpi")]
-    {
-        assert!(num_threads > 1);
+pub(crate) fn validate_node(
+    component: &Component,
+    node: NodeId,
+) -> Result<(), BetweennessCentralityError> {
+    if node.val() >= component.num_nodes() {
+        return Err(BetweennessCentralityError::no_key(node.val()));
+    }
+    Ok(())
+}
 
-        let mut all_sources_vec: Vec<NodeId> = vec![];
-
-        let subgraph_len = component.lock()?.num_nodes();
-
-        delta_bc_of_vertices.reinit( subgraph_len );
-
-        let (src_distances,dst_distances) = component.lock()?.create_distance_maps(&edge)?;
-
-        for source in NodeIdRange::new(0,subgraph_len) {
-
-            if src_distances.distance(source) != dst_distances.distance(source) {
-
-                all_sources_vec.push(source);
-            }
+fn validate_edit(
+    component: &Component,
+    edge: Edge,
+    op: Operation,
+) -> Result<(), BetweennessCentralityError> {
+    validate_node(component, edge.src)?;
+    validate_node(component, edge.dst)?;
+    if edge.src == edge.dst {
+        return Err(BetweennessCentralityError::DataMismatch {
+            msg: "iCentral edge updates require distinct endpoints".into(),
+        });
+    }
+    match (
+        op,
+        component.subgraph().edges().connects(edge.src, edge.dst),
+    ) {
+        (Operation::Insertion, true) => {
+            Err(BetweennessCentralityError::DuplicateEdgeInsertion { edge })
         }
+        (Operation::Deletion, false) => Err(BetweennessCentralityError::DataMismatch {
+            msg: format!("cannot delete absent edge {edge:?}"),
+        }),
+        _ => Ok(()),
+    }
+}
 
-        // MPI shit goes here:
-        //
-        // all_sources_vec at each machine must have
-        // only its share of the sources then continue
-        // normally, note that each process will
-        // finish its shit and have it's contribution
-        // in its delta_bc_of_vertices
-        //
-        let universe = mpi::initialize().unwrap();
-        let world    = universe.world();
-        let size     = world.size();
-        let rank     = world.rank();
-
-        if all_sources_vec.len() < size.try_into()? {
-            return Ok(());
+pub(crate) fn affected_sources(
+    component: &Component,
+    edge: Edge,
+    op: Operation,
+    candidates: impl IntoIterator<Item = NodeId>,
+) -> Result<Vec<NodeId>, BetweennessCentralityError> {
+    validate_edit(component, edge, op)?;
+    let (src_distances, dst_distances) = component.create_distance_maps(&edge)?;
+    let mut sources = Vec::new();
+    for node in candidates {
+        validate_node(component, node)?;
+        if src_distances.distance(node) != dst_distances.distance(node) {
+            sources.push(node);
         }
+    }
+    Ok(sources)
+}
 
-        let mut machine_source_vec: Vec<NodeId> = vec![];
-
-        let num_s_per_machine = i32::try_from(
-            all_sources_vec.len() / usize::try_from(size)?
-        )?;
-
-        let mut start: i32 = 0;
-        let mut end:   i32 = 0;
-
-        start = rank * num_s_per_machine;
-
-        end = start + num_s_per_machine;
-
-        if rank == size - 1 {
-
-            end = all_sources_vec.len().try_into()?;
-        }
-
-        for i in start..end {
-
-            machine_source_vec.push(
-                all_sources_vec[usize::try_from(i)?]
-            );
-        }
-
-        all_sources_vec = machine_source_vec;
-
-        // printf("RANK[%d] -- num sources [%d]", rank, all_sources_vec.len());
-        // ////////////
-        let mut thread_source_vec: Vec<Arc<Mutex<Vec<NodeId>>>> = vec![];
-
-        thread_source_vec.resize(
-            num_threads, 
-            default!()
-        );
-
-        if all_sources_vec.len() < num_threads {
-            return Ok(());
-        }
-
-        let num_s_per_thread = i32::try_from(
-            all_sources_vec.len() / num_threads
-        )?;
-
-        let mut t: i32 = -1;
-
-        for i in 0..all_sources_vec.len() {
-
-            if i % usize::try_from(num_s_per_thread)? == 0 
-                && t < i32::try_from(num_threads)? - 1
-            {
-                t += 1;
-            }
-
-            thread_source_vec[usize::try_from(t)?].lock().unwrap().push(all_sources_vec[i]);
-        }
-
-        let mut thread_vec: Vec::<JoinHandle<()>> = Vec::with_capacity(num_threads);
-
-        let mut delta_bc_of_vertices_vec = create_scores_for_threads(num_threads);
-
-        // start the threads
-        for t in 0..num_threads {
-
-            let op = op.clone();
-
-            let thread_source_vec_item        = thread_source_vec[t].clone();
-            let delta_bc_of_vertices_vec_item = delta_bc_of_vertices_vec[t].clone();
-            let component                     = component.clone();
-
-            thread_vec[t] = thread::spawn(
-                move || {
-
-                    match icentral_block(
-                        delta_bc_of_vertices_vec_item,
-                        component,
-                        edge,
-                        thread_source_vec_item,
-                        op)
-                    {
-                        Ok(res) => { }
-                        Err(e) => {
-                            tracing::error!("thread hit error! {:?}", e);
-                        }
-                    }
-            }
-            );
-        }
-
-        // wait for the threads to finish, then
-        // accumulate the delta_bc_of_vertices
-        while let Some(item) = thread_vec.pop() {
-            item.join();
-        }
-
-        for t in 0..num_threads {
-
-            for v in delta_bc_of_vertices.nodeid_range() {
-
-                let item = delta_bc_of_vertices_vec[t].lock().unwrap();
-
-                delta_bc_of_vertices.increase_score_for_node(
-                    v, 
-                    item.score_for_node(v)
-                );
-            }
-        }
-
-        let mut fout = File::create("dBC")?;
-
-        for node in delta_bc_of_vertices.nodeid_range() {
-
-            fout.write_all(
-                format!(
-                    "{}", 
-                    delta_bc_of_vertices.score_for_node(node)
-                ).as_bytes()
-            )?;
-        }
-
-        Ok(())
+pub(crate) fn score_sources(
+    component: &Component,
+    edge: Edge,
+    op: Operation,
+    sources: &[NodeId],
+) -> Result<BetweennessScores, BetweennessCentralityError> {
+    let len = component.num_nodes();
+    let mut scores = BetweennessScores::new(len, "iCentral score delta");
+    if sources.is_empty() {
+        return Ok(scores);
     }
 
-    Err(BetweennessCentralityError::NoMPI)
+    let mut workspace = ICentralWorkspace::new_init_all(len, "iCentral workspace");
+    for &source in sources {
+        icentral_iter(
+            &mut scores,
+            component,
+            source,
+            edge,
+            &mut workspace,
+            None,
+            None,
+            Some(op),
+        )?;
+    }
+    Ok(scores)
+}
+
+pub(crate) fn write_delta(output: &mut BetweennessScores, result: &BetweennessScores) {
+    output.reinit(result.len());
+    for node in NodeIdRange::new(0, result.len()) {
+        output.set_score_for_node(node, result.score_for_node(node));
+    }
+}
+
+fn parallel_delta(
+    component: &Component,
+    edge: Edge,
+    op: Operation,
+    sources: &[NodeId],
+    workers: usize,
+) -> Result<BetweennessScores, BetweennessCentralityError> {
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        let mut first_error = None;
+        let mut start = 0;
+        for worker in 0..workers {
+            let width = sources.len() / workers + usize::from(worker < sources.len() % workers);
+            let end = start + width;
+            let range = &sources[start..end];
+            match std::thread::Builder::new()
+                .spawn_scoped(scope, move || score_sources(component, edge, op, range))
+            {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    first_error = Some(error.into());
+                    break;
+                }
+            }
+            start = end;
+        }
+
+        let mut total = BetweennessScores::new(component.num_nodes(), "iCentral score delta");
+        for handle in handles {
+            let result = handle.join().unwrap_or_else(|_| {
+                Err(BetweennessCentralityError::DataMismatch {
+                    msg: "iCentral worker panicked".into(),
+                })
+            });
+            match result {
+                Ok(scores) => {
+                    for node in NodeIdRange::new(0, total.len()) {
+                        total.increase_score_for_node(node, scores.score_for_node(node));
+                    }
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(total),
+        }
+    })
 }

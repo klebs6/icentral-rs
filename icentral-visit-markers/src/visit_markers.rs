@@ -69,8 +69,7 @@ impl VisitMarkers {
 
         self.data
             .iter()
-            .filter(|(k,v)| !**v)
-            .map(|p| p.0)
+            .filter_map(|(node, &visited)| (!visited).then_some(node))
             .collect()
     }
 
@@ -142,7 +141,7 @@ impl VisitMarkers {
 
     pub fn reinit(&mut self, len: usize) {
 
-        debug!("reinitializing visit_markers to len: {}", len);
+        debug!("reinitializing VisitMarkers {} to len: {}", self.name, len);
 
         self.data.refill(len,UNVISITED);
     }

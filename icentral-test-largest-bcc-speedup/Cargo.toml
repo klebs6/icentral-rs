@@ -1,3 +1,7 @@
+[dev-dependencies]
+icentral-edges = { path = "../icentral-edges" }
+renew-traits = "0.1.0"
+
 [dependencies.icentral-3p]
 path = "../icentral-3p"
 version = "0.1.0"
@@ -13,6 +17,10 @@ version = "0.1.0"
 [dependencies.icentral-errors]
 path = "../icentral-errors"
 version = "0.1.0"
+
+[dependencies.icentral-gen-rand-edges]
+path = "../icentral-gen-rand-edges"
+version = "0.1.1"
 
 [dependencies.icentral-graph]
 path = "../icentral-graph"

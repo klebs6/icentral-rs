@@ -32,9 +32,6 @@ impl<'a> ArticulationPointFinderContext<'a> {
                 ).0
             );
 
-        } else {
-
-            warn!("predecessor_for_node_u == v, is this actually a warning or is it expected?");
         }
 
         Ok(())

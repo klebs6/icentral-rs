@@ -14,7 +14,7 @@ impl<GH> ConnectedComponentSize for Graph<GH> {
     {
         let mut cnt: usize = 0;
 
-        let mut stack: Stack<NodeId> = default!();
+        let stack: Stack<NodeId> = default!();
 
         stack.push(u);
 
