@@ -107,6 +107,7 @@ impl BrandesGraph {
         let mut queue = Vec::with_capacity(n);
 
         for source in sources {
+            let mut logarithmic = false;
             distance[source] = 0;
             count[source] = 1.0;
             queue.push(source);
@@ -115,20 +116,23 @@ impl BrandesGraph {
                 let vertex = queue[cursor];
                 cursor += 1;
                 let next_distance = distance[vertex] + 1;
+                let paths = count[vertex];
                 for &neighbor in &self.outgoing[vertex] {
                     if distance[neighbor] == usize::MAX {
                         distance[neighbor] = next_distance;
+                        count[neighbor] = paths;
+                        dependency[neighbor] = 0.0;
                         queue.push(neighbor);
-                    }
-                    if distance[neighbor] == next_distance {
-                        count[neighbor] += count[vertex];
+                    } else if distance[neighbor] == next_distance {
+                        count[neighbor] += paths;
+                        // Discovery only copies a count. The first overflow
+                        // must occur when another shortest path is added.
+                        logarithmic |= !count[neighbor].is_finite();
                     }
                 }
             }
 
-            // A layered graph can have exponentially many shortest paths.
-            // Use log counts only for sources that exhaust the linear range.
-            let logarithmic = queue.iter().any(|&vertex| !count[vertex].is_finite());
+            // Recompute every reachable count in log space if needed.
             if logarithmic {
                 count[source] = 0.0;
                 for &vertex in &queue[1..] {
@@ -145,30 +149,30 @@ impl BrandesGraph {
                 }
             }
 
-            // Reverse BFS order visits every successor before its predecessors.
-            for &vertex in queue.iter().rev() {
-                if vertex == source {
-                    continue;
-                }
-                let previous_distance = distance[vertex] - 1;
-                for &parent in &self.incoming[vertex] {
-                    if distance[parent] == previous_distance {
-                        let share = if logarithmic {
-                            (count[parent] - count[vertex]).exp()
-                        } else {
-                            count[parent] / count[vertex]
-                        };
-                        dependency[parent] += share * (1.0 + dependency[vertex]);
+            // All successors have contributed before we retire a vertex,
+            // so later steps no longer need its distance. The only parent
+            // of a vertex at depth one is the source, which is excluded.
+            for &vertex in queue[1..].iter().rev() {
+                let previous = distance[vertex] - 1;
+                let value = dependency[vertex];
+                if previous != 0 {
+                    let paths = count[vertex];
+                    let weight = 1.0 + value;
+                    for &parent in &self.incoming[vertex] {
+                        if distance[parent] == previous {
+                            let share = if logarithmic {
+                                (count[parent] - paths).exp()
+                            } else {
+                                count[parent] / paths
+                            };
+                            dependency[parent] += share * weight;
+                        }
                     }
                 }
-                scores[vertex] += dependency[vertex];
-            }
-
-            for &vertex in &queue {
+                scores[vertex] += value;
                 distance[vertex] = usize::MAX;
-                count[vertex] = 0.0;
-                dependency[vertex] = 0.0;
             }
+            distance[source] = usize::MAX;
             queue.clear();
         }
         scores
@@ -245,6 +249,72 @@ mod tests {
         assert!((result[1] - (layers - 1) as f64).abs() < 1e-7);
         assert_eq!(result[1], result[2]);
         assert_eq!(result[2 * layers], 0.0);
+    }
+
+    #[test]
+    fn mixed_sources_preserve_unequal_shares_across_the_float_limit() {
+        // A chain of 16 parallel edges per step ends in a diamond.
+        // From 0, the first count of 2^1024 occurs at the sink for
+        // end=255 and at the fork for end=256. Central sources fit
+        // in f64 and reuse the same worker's scratch after overflow.
+        for end in [255usize, 256] {
+            let (a, b, sink, n) = (end + 1, end + 2, end + 3, end + 4);
+            let mut rows = vec![vec![]; n];
+            let mut link = |u: usize, v: usize, copies: usize| {
+                for _ in 0..copies {
+                    rows[u].push(NodeId::from(v));
+                    rows[v].push(NodeId::from(u));
+                }
+            };
+            for u in 0..end {
+                link(u, u + 1, 16);
+            }
+            link(end, a, 4);
+            link(end, b, 12);
+            link(a, sink, 1);
+            link(b, sink, 1);
+            let graph = BrandesGraph::new(&Fixture(rows), node_ids(n)).unwrap();
+
+            // Count unordered pairs separated by each chain vertex.
+            // Of 49 shortest a-b paths, 48 use the fork and one the sink.
+            // Each chain-to-sink pair splits 4:12 between the two arms.
+            let mut expected = vec![0.0; n];
+            for u in 0..=end {
+                expected[u] = (u * (n - u - 1)) as f64;
+            }
+            expected[end] += 48.0 / 49.0;
+            expected[sink] = 1.0 / 49.0;
+            expected[a] = (end + 1) as f64 / 4.0;
+            expected[b] = 3.0 * expected[a];
+
+            for workers in [1, 4] {
+                let scores = graph.scores(workers).unwrap();
+                assert_eq!(scores.len(), n);
+                for (u, (&got, &want)) in scores.iter().zip(&expected).enumerate() {
+                    assert!(
+                        (got - want).abs() < 1e-7,
+                        "end={end} workers={workers} vertex={u} got {got}, expected {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_source_can_reach_part_of_the_previous_search() {
+        // Directed edges make the reachable sets overlap only partly.
+        // The parent of 2 changes on the second search. The self-loop
+        // never supplies a shortest path to a distinct endpoint.
+        let fixture = Fixture(vec![
+            vec![NodeId::from(1), NodeId::from(2)],
+            vec![NodeId::from(2)],
+            vec![NodeId::from(2), NodeId::from(3)],
+            vec![],
+            vec![],
+        ]);
+        let graph = BrandesGraph::new(&fixture, node_ids(5)).unwrap();
+        assert_eq!(graph.accumulate(0..5), [0.0, 0.0, 2.0, 0.0, 0.0]);
+        assert_eq!(graph.accumulate(1..5), [0.0, 0.0, 1.0, 0.0, 0.0]);
     }
 
     #[test]
