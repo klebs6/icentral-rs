@@ -45,9 +45,83 @@ impl BrandesGraph {
         &self.nodes
     }
 
+    // On an undirected graph, a search visits k vertices and scans a arcs in
+    // its component. Cut sorted source IDs near equal shares of that work.
+    // Retain the original reduction order when all sources cost the same.
+    fn source_ranges(&self, workers: usize) -> Vec<Range<usize>> {
+        let n = self.nodes.len();
+        let uniform = || {
+            let chunk = n.div_ceil(workers);
+            (0..n)
+                .step_by(chunk)
+                .map(|start| start..(start + chunk).min(n))
+                .collect()
+        };
+        let mut weight = vec![0usize; n];
+        let mut queue = Vec::with_capacity(n);
+        let mut total = 0u128;
+        for root in 0..n {
+            if weight[root] != 0 {
+                continue;
+            }
+            queue.clear();
+            queue.push(root);
+            weight[root] = 1;
+            let mut cursor = 0;
+            let mut arcs = 0;
+            while cursor < queue.len() {
+                let row = &self.outgoing[queue[cursor]];
+                cursor += 1;
+                arcs += row.len();
+                for &next in row {
+                    if weight[next] == 0 {
+                        weight[next] = 1;
+                        queue.push(next);
+                    }
+                }
+            }
+            let k = queue.len();
+            if k == n {
+                return uniform();
+            }
+            total += (k as u128) * ((k + arcs) as u128);
+            for &node in &queue {
+                weight[node] = k + arcs;
+            }
+        }
+        if weight.iter().all(|&w| w == weight[0]) {
+            return uniform();
+        }
+
+        // Round each cumulative target to the nearest source boundary.
+        // Compute the quotient first to avoid multiplying total by workers.
+        let count = workers as u128;
+        let mut ranges = Vec::with_capacity(workers);
+        let mut end = 0;
+        let mut prefix = 0u128;
+        for worker in 1..workers {
+            let j = worker as u128;
+            let target = total / count * j + ((total % count) * j + count / 2) / count;
+            let start = end;
+            let limit = n - (workers - worker);
+            while end < limit {
+                let next = prefix + weight[end] as u128;
+                if end > start && next.abs_diff(target) >= prefix.abs_diff(target) {
+                    break;
+                }
+                prefix = next;
+                end += 1;
+            }
+            ranges.push(start..end);
+        }
+        ranges.push(end..n);
+        ranges
+    }
+
     /// Return unordered-pair betweenness for an undirected graph. Each worker
-    /// owns its traversal buffers and partial scores. Reduction follows source
-    /// chunk order, regardless of worker completion order.
+    /// owns its traversal buffers and partial scores. Results are reduced by
+    /// increasing source range, independent of completion order. Changing the
+    /// source grouping may change the last bits of floating-point sums.
     pub fn scores(&self, workers: usize) -> Result<Vec<f64>, BetweennessCentralityError> {
         let n = self.nodes.len();
         if n == 0 {
@@ -58,13 +132,11 @@ impl BrandesGraph {
             self.accumulate(0..n)
         } else {
             std::thread::scope(|scope| -> Result<Vec<f64>, BetweennessCentralityError> {
-                let chunk = n.div_ceil(workers);
                 let mut handles = Vec::with_capacity(workers);
-                for start in (0..n).step_by(chunk) {
-                    let end = start.saturating_add(chunk).min(n);
+                for sources in self.source_ranges(workers) {
                     handles.push(
                         std::thread::Builder::new()
-                            .spawn_scoped(scope, move || self.accumulate(start..end))?,
+                            .spawn_scoped(scope, move || self.accumulate(sources))?,
                     );
                 }
                 let mut scores = vec![0.0; n];
@@ -205,6 +277,28 @@ mod tests {
 
     fn node_ids(n: usize) -> Vec<NodeId> {
         (0..n).map(NodeId::from).collect()
+    }
+
+    #[test]
+    fn balances_grouped_sources_and_preserves_uniform_chunks() {
+        let mut rows = vec![vec![]; 64];
+        for v in 1..32 {
+            rows[v - 1].push(NodeId::from(v));
+            rows[v].push(NodeId::from(v - 1));
+        }
+        let graph = BrandesGraph::new(&Fixture(rows), node_ids(64)).unwrap();
+        assert_eq!(graph.source_ranges(4), [0..8, 8..16, 16..24, 24..64]);
+        for workers in 1..=64 {
+            let ranges = graph.source_ranges(workers);
+            assert_eq!(ranges.len(), workers);
+            assert!(ranges.iter().all(|range| !range.is_empty()));
+            assert!(ranges.into_iter().flatten().eq(0..64));
+        }
+        for workers in [0, 1, 2, 3, 4, 7] {
+            assert_eq!(graph.scores(workers).unwrap(), graph.scores(1).unwrap());
+        }
+        let isolates = BrandesGraph::new(&Fixture(vec![vec![]; 7]), node_ids(7)).unwrap();
+        assert_eq!(isolates.source_ranges(3), [0..3, 3..6, 6..7]);
     }
 
     #[test]
