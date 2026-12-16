@@ -85,9 +85,7 @@ fn add_sparse_sources<G: NumNodes + GetNeighborsForNode>(
         return Ok(false);
     }
     let snapshot = BrandesGraph::new(graph, scores.nodeid_range())?;
-    for &source in sources {
-        snapshot.add_source(source, scores)?;
-    }
+    snapshot.add_sources(sources, scores)?;
     Ok(true)
 }
 

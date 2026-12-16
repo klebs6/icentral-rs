@@ -200,22 +200,50 @@ impl BrandesGraph {
         Ok(scores)
     }
 
-    /// Accumulate a single source without the final undirected division.
-    pub(crate) fn add_source(
+    /// Add raw dependencies in the caller's source order, including repeats.
+    /// Final undirected normalization belongs to the caller.
+    pub(crate) fn add_sources(
         &self,
-        source: NodeId,
+        sources: &[NodeId],
         scores: &mut BetweennessScores,
     ) -> Result<(), BetweennessCentralityError> {
-        let i = self.nodes.binary_search(&source).map_err(|_| BCError::no_key(source.val()))?;
-        for (&id, contribution) in self.nodes.iter().zip(self.accumulate(i..i + 1)) {
-            scores.increase_score_for_node(id, contribution);
+        let index = |id: &NodeId| {
+            self.nodes.binary_search(id).map_err(|_| BCError::no_key(id.val()))
+        };
+        match sources {
+            [] => return Ok(()),
+            [source] => {
+                let i = index(source)?;
+                for (&id, value) in self.nodes.iter().zip(self.accumulate(i..i + 1)) {
+                    scores.increase_score_for_node(id, value);
+                }
+            }
+            _ => {
+                let indices = sources.iter().map(index).collect::<Result<Vec<_>, _>>()?;
+                // Seed before traversal to preserve the order of floating-point
+                // additions. Each old scatter added +0.0 even to untouched keys.
+                let totals = self.accumulate_seeded(indices, |_| {
+                    self.nodes.iter().map(|&id| scores.score_for_node(id) + 0.0).collect()
+                });
+                for (&id, value) in self.nodes.iter().zip(totals) {
+                    scores.set_score_for_node(id, value);
+                }
+            }
         }
         Ok(())
     }
 
     fn accumulate(&self, sources: Range<usize>) -> Vec<f64> {
+        self.accumulate_seeded(sources, |n| vec![0.0; n])
+    }
+
+    fn accumulate_seeded(
+        &self,
+        sources: impl IntoIterator<Item = usize>,
+        seed: impl FnOnce(usize) -> Vec<f64>,
+    ) -> Vec<f64> {
         let n = self.nodes.len();
-        let mut scores = vec![0.0; n];
+        let mut scores = seed(n);
         let mut distance = vec![usize::MAX; n];
         let mut count = vec![0.0f64; n];
         let mut dependency = vec![0.0; n];
