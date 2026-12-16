@@ -4,8 +4,23 @@ crate::ix!();
 /// vertex IDs, which may be sparse.
 pub struct BrandesGraph {
     nodes: Vec<NodeId>,
-    outgoing: Vec<Vec<usize>>,
-    incoming: Vec<Vec<usize>>,
+    outgoing: Rows,
+    incoming: Rows,
+}
+
+// Compressed sparse rows. Empty rows have equal consecutive offsets.
+struct Rows {
+    offsets: Box<[usize]>,
+    arcs: Box<[usize]>,
+}
+
+impl std::ops::Index<usize> for Rows {
+    type Output = [usize];
+
+    #[inline]
+    fn index(&self, i: usize) -> &[usize] {
+        &self.arcs[self.offsets[i]..self.offsets[i + 1]]
+    }
 }
 
 impl BrandesGraph {
@@ -20,20 +35,48 @@ impl BrandesGraph {
             .enumerate()
             .map(|(i, &node)| (node, i))
             .collect();
-        let mut outgoing = Vec::with_capacity(nodes.len());
-        let mut incoming = vec![Vec::new(); nodes.len()];
-        for (source, &node) in nodes.iter().enumerate() {
+        let n = nodes.len();
+        let mut offsets = Vec::with_capacity(n + 1);
+        offsets.push(0);
+        let mut targets = Vec::new();
+        let mut reverse = vec![0usize; n + 1];
+        for &node in &nodes {
             let neighbors = graph.neighbors(node);
-            let mut row = Vec::with_capacity(neighbors.len());
+            targets.reserve(neighbors.len());
             for neighbor in neighbors {
                 let target = *indices
                     .get(&neighbor)
                     .ok_or_else(|| BCError::no_key(neighbor.val()))?;
-                row.push(target);
-                incoming[target].push(source);
+                targets.push(target);
+                reverse[target + 1] += 1;
             }
-            outgoing.push(row);
+            offsets.push(targets.len());
         }
+        let outgoing = Rows {
+            offsets: offsets.into_boxed_slice(),
+            arcs: targets.into_boxed_slice(),
+        };
+
+        // Slot v+1 goes from degree to write cursor to the end of row v.
+        // Visit sources in order to preserve the order of floating-point sums.
+        let mut start = 0;
+        for cursor in &mut reverse[1..] {
+            let degree = *cursor;
+            *cursor = start;
+            start += degree;
+        }
+        let mut parents = vec![0; outgoing.arcs.len()];
+        for source in 0..n {
+            for &target in &outgoing[source] {
+                let cursor = &mut reverse[target + 1];
+                parents[*cursor] = source;
+                *cursor += 1;
+            }
+        }
+        let incoming = Rows {
+            offsets: reverse.into_boxed_slice(),
+            arcs: parents.into_boxed_slice(),
+        };
         Ok(Self {
             nodes,
             outgoing,
