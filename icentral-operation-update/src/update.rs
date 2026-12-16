@@ -124,21 +124,19 @@ where
     let mut local_edge = edge;
     execute_biconnected_component_update_operation(graph, &mut component, &mut local_edge, &op)?;
 
-    // A bridge edit changes paths beyond the two-vertex block on both sides.
+    if num_threads == 0 {
+        return Err(BCError::DataMismatch {
+            msg: "iCentral requires at least one worker".into(),
+        });
+    }
+    // A bridge changes reachability. In a larger block the edit only
+    // changes how paths run between the same groups of endpoints.
     if component.num_nodes() == 2 {
-        if num_threads == 0 {
-            return Err(BCError::DataMismatch {
-                msg: "iCentral requires at least one worker".into(),
-            });
-        }
         return crate::bridge::score_bridge(scores, graph, edge, op);
     }
 
-    let mut local_delta = BetweennessScores::new(component.num_nodes(), "biconnected score delta");
-    let component = arcmut![component];
-    icentral(num_threads, &mut local_delta, component.clone(), local_edge, Some(op))?;
-    let component = component.lock()?;
-    project_scores(scores, &component, &local_delta)
+    let delta = crate::block::score_block(&component, local_edge, op, num_threads)?;
+    project_scores(scores, &component, &delta)
 }
 
 /// Add the score changes for an edit without applying the edit to the graph.
