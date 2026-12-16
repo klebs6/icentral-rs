@@ -280,6 +280,79 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_reads_each_sparse_row_once_and_preserves_order() {
+        struct Sparse(std::cell::RefCell<Vec<usize>>);
+
+        impl GetNeighborsForNode for Sparse {
+            fn neighbors(&self, node: NodeId) -> Neighbors {
+                let last = usize::MAX - 1;
+                self.0.borrow_mut().push(node.val());
+                match node.val() {
+                    7 => vec![last, 7, 31, last],
+                    31 => vec![31, last],
+                    _ => vec![],
+                }
+                .into_iter()
+                .map(NodeId::from)
+                .collect()
+            }
+        }
+
+        let last = usize::MAX - 1;
+        let input = Sparse(Default::default());
+        let ids = [last, 7, 20, 31, last, 7].map(NodeId::from);
+        let g = BrandesGraph::new(&input, ids.to_vec()).unwrap();
+        assert_eq!(g.nodes(), [7, 20, 31, last].map(NodeId::from));
+        assert_eq!(&g.outgoing[0][..], &[3, 0, 2, 3]);
+        assert!(g.outgoing[1].is_empty());
+        assert!(g.incoming[1].is_empty());
+        assert_eq!(&g.incoming[2][..], &[0, 2]);
+        assert_eq!(&g.incoming[3][..], &[0, 0, 2]);
+        assert_eq!(input.0.into_inner(), [7, 20, 31, last]);
+    }
+
+    #[test]
+    fn snapshot_rejects_an_in_range_index_outside_the_id_set() {
+        let f = Fixture(vec![vec![], vec![], vec![NodeId::from(1)]]);
+        assert!(matches!(
+            BrandesGraph::new(&f, vec![NodeId::from(2), NodeId::zero()]),
+            Err(BCError::NoKey { key: 1 })
+        ));
+    }
+
+    #[test]
+    fn snapshot_is_a_stable_transpose_for_all_three_vertex_multigraphs_up_to_two_copies() {
+        // Each ordered pair, including loops, has multiplicity zero, one
+        // or two. Request a non-sorted order and inspect both row sets.
+        for mut code in 0..3usize.pow(9) {
+            let mut adj = vec![vec![]; 3];
+            for row in &mut adj {
+                for target in [2, 0, 1] {
+                    for _ in 0..code % 3 {
+                        row.push(NodeId::from(target));
+                    }
+                    code /= 3;
+                }
+            }
+            let f = Fixture(adj);
+            let g = BrandesGraph::new(&f, node_ids(3)).unwrap();
+            for i in 0..3 {
+                let forward: Vec<_> = f.0[i].iter().map(|v| v.val()).collect();
+                let mut reverse = vec![];
+                for (source, row) in f.0.iter().enumerate() {
+                    for v in row {
+                        if v.val() == i {
+                            reverse.push(source);
+                        }
+                    }
+                }
+                assert_eq!(&g.outgoing[i][..], forward);
+                assert_eq!(&g.incoming[i][..], reverse);
+            }
+        }
+    }
+
+    #[test]
     fn balances_grouped_sources_and_preserves_uniform_chunks() {
         let mut rows = vec![vec![]; 64];
         for v in 1..32 {
