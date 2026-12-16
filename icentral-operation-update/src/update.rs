@@ -126,7 +126,12 @@ where
 
     // A bridge edit changes paths beyond the two-vertex block on both sides.
     if component.num_nodes() == 2 {
-        return score_graph_edit(scores, graph, edge, num_threads, op);
+        if num_threads == 0 {
+            return Err(BCError::DataMismatch {
+                msg: "iCentral requires at least one worker".into(),
+            });
+        }
+        return crate::bridge::score_bridge(scores, graph, edge, op);
     }
 
     let mut local_delta = BetweennessScores::new(component.num_nodes(), "biconnected score delta");
